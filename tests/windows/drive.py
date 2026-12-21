@@ -75,7 +75,23 @@ def wait(what, check, seconds=20):
     raise SystemExit(f"FAILED: {what}")
 
 
+def texts(window):
+    found = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def visit(child, _):
+        text = ctypes.create_unicode_buffer(500)
+        user32.GetWindowTextW(child, text, 500)
+        found.append(text.value)
+        return True
+
+    user32.EnumChildWindows(window, visit, 0)
+    return found
+
+
 def diagnose():
+    for window in windows_of(app.pid):
+        print("Window texts:", texts(window))
     print("App exit code:", app.poll(), "windows:", windows_of(app.pid), "last error:", last_error)
     subprocess.run(["powershell", "-NoProfile", "-Command",
                     "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | % CommandLine"])
