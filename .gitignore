@@ -1,0 +1,6 @@
+/target
+*.db*
+*.log
+client_secret*.json
+/google.desktop.json
+/microsoft.client.txt

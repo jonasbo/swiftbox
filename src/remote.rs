@@ -1,0 +1,273 @@
+//! What the app does with a mail account, whichever way it is connected.
+
+use crate::{
+    error::{Error, Result},
+    imap::{self, ImapMailbox},
+    mail::{Account, FileRef, Mail, Preview, Rule},
+    oauth, platform,
+    store::Store,
+    web::WebMailbox,
+};
+use std::{future::Future, time::Duration};
+
+pub struct SyncHooks<'a> {
+    /// Called after cached mail changed.
+    pub changed: &'a (dyn Fn() + Sync),
+    /// Whether to page through all older mail, for cleanup rules.
+    pub scan: &'a (dyn Fn() -> bool + Sync),
+}
+
+/// The part of a mailbox that automatic cleanup needs.
+pub trait Remote: Send {
+    fn check(&mut self, id: &str) -> impl Future<Output = Result<Option<Mail>>> + Send;
+    fn trash(&mut self, id: &str) -> impl Future<Output = Result<()>> + Send;
+}
+
+impl Remote for &WebMailbox {
+    async fn check(&mut self, id: &str) -> Result<Option<Mail>> {
+        WebMailbox::check(self, id).await
+    }
+    async fn trash(&mut self, id: &str) -> Result<()> {
+        WebMailbox::trash(self, id).await
+    }
+}
+
+pub enum Mailbox {
+    Web(WebMailbox),
+    Imap(ImapMailbox),
+}
+
+macro_rules! forward {
+    ($self:ident, $m:ident => $call:expr) => {
+        match $self {
+            Mailbox::Web($m) => $call,
+            Mailbox::Imap($m) => $call,
+        }
+    };
+}
+
+impl Remote for Mailbox {
+    async fn check(&mut self, id: &str) -> Result<Option<Mail>> {
+        forward!(self, m => m.check(id).await)
+    }
+    async fn trash(&mut self, id: &str) -> Result<()> {
+        forward!(self, m => m.trash(id).await)
+    }
+}
+
+impl Mailbox {
+    pub async fn open(account: &Account, db: &Store) -> Result<Self> {
+        if account.imap {
+            return Ok(Self::Imap(imap::rent(account).await?));
+        }
+        let token = oauth::token(account, db).await?;
+        Ok(Self::Web(WebMailbox::new(account.clone(), token)))
+    }
+
+    /// Call after the last successful operation to keep an IMAP connection for reuse.
+    /// Dropping a mailbox instead closes its connection.
+    pub fn release(self) {
+        if let Self::Imap(m) = self {
+            imap::give_back(m);
+        }
+    }
+
+    pub async fn body(&mut self, id: &str, bundled: bool) -> Result<Preview> {
+        match self {
+            Self::Web(m) => m.body(id, bundled).await,
+            Self::Imap(m) => m.body(id).await,
+        }
+    }
+    pub async fn download(&mut self, id: &str, file: &FileRef) -> Result<Vec<u8>> {
+        forward!(self, m => m.download(id, file).await)
+    }
+    pub async fn mark_read(&mut self, id: &str) -> Result<()> {
+        forward!(self, m => m.mark_read(id).await)
+    }
+}
+
+/// Moves mail from blocked senders to trash, after checking each message on the server.
+pub async fn cleanup(db: &Store, account: &Account, remote: &mut impl Remote) -> Result<()> {
+    for rule in db.rules().iter().filter(|r| r.applies(account)) {
+        let active = || db.get::<Rule>("rules", &rule.key());
+        for id in db.candidates(account, rule)? {
+            if active().is_none() {
+                break;
+            }
+            match remote.check(&id).await? {
+                None => db.remove(&account.key, &id)?,
+                Some(m) if !rule.matches(account, &m) => db.save(&m)?,
+                Some(_) => {
+                    // The rule may have been removed during the check.
+                    if active().is_none() {
+                        break;
+                    }
+                    remote.trash(&id).await?;
+                    db.atomic(|| {
+                        db.remove(&account.key, &id)?;
+                        if let Some(live) = active() {
+                            db.put("rules", &live.key(), &Rule { count: live.count + 1, ..live })?;
+                        }
+                        Ok(())
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks one account: new mail and flags, then cleanup, then the companion signal.
+pub async fn sync(db: &Store, account: &Account, more: bool, changed: &(dyn Fn() + Sync)) -> Result<()> {
+    let started = chrono::Utc::now().timestamp_millis();
+    let mut mailbox = Mailbox::open(account, db).await?;
+    let scan = || db.has_rules(account);
+    let hooks = SyncHooks { changed, scan: &scan };
+    match &mut mailbox {
+        Mailbox::Web(m) => m.sync(db, more, &hooks).await?,
+        Mailbox::Imap(m) => m.sync(db, more, &hooks).await?,
+    }
+    cleanup(db, account, &mut mailbox).await?;
+    let warning = match &mailbox {
+        Mailbox::Imap(m) => m.warning(),
+        Mailbox::Web(_) => None,
+    };
+    mailbox.release();
+    if finish(db, account, started)? {
+        signal().await;
+    }
+    warning.map_or(Ok(()), |text| Err(Error::new(text)))
+}
+
+/// Whether this check found new unread inbox mail worth a signal.
+/// The first successful check of an account only sets the baseline.
+fn finish(db: &Store, account: &Account, started: i64) -> Result<bool> {
+    let since = db.get::<i64>(&account.key, "alertSince").unwrap_or(0);
+    let enabled = db.get::<Option<bool>>("settings", "awesomo").flatten() != Some(false);
+    db.atomic(|| {
+        let notify = !account.demo && since > 0 && enabled && db.has_arrivals(&account.key, since)?;
+        db.clear_arrivals(&account.key)?;
+        db.put(&account.key, "alertSince", &started)?;
+        Ok(notify)
+    })
+}
+
+/// The whole message AWESOM-O gets: no account, sender or subject.
+fn signal_payload() -> Vec<u8> {
+    // .NET ticks: 100 ns units since year 1.
+    let ticks = chrono::Utc::now().timestamp_micros() * 10 + 621_355_968_000_000_000;
+    serde_json::json!({"Source": "Mail", "Kind": "Signal", "Activity": "Mail", "Stamp": ticks})
+        .to_string()
+        .into()
+}
+
+/// Best effort: nothing is queued while the companion is closed.
+async fn signal() {
+    if let Some(pipe) = platform::companion_pipe() {
+        let payload = signal_payload();
+        let write = platform::write_pipe(&pipe, &payload);
+        let _ = tokio::time::timeout(Duration::from_millis(500), write).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::tests::{account, message};
+    use std::collections::{BTreeSet, HashMap};
+
+    const FROM: &str = "offers@example.org";
+
+    #[derive(Default)]
+    struct Fake<'a> {
+        live: HashMap<String, Mail>,
+        moved: BTreeSet<String>,
+        on_check: Option<&'a (dyn Fn() + Sync)>,
+        fail: bool,
+    }
+    impl Remote for Fake<'_> {
+        async fn check(&mut self, id: &str) -> Result<Option<Mail>> {
+            if let Some(f) = self.on_check {
+                f();
+            }
+            Ok(self.live.get(id).cloned())
+        }
+        async fn trash(&mut self, id: &str) -> Result<()> {
+            if self.fail {
+                return Err(Error::Offline);
+            }
+            self.moved.insert(id.into());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_moves_only_verified_matches() {
+        let db = Store::memory();
+        let a = account("a");
+        let rule = Rule::new(FROM, "*");
+        db.put("accounts", "a", &a).unwrap();
+        db.put("rules", &rule.key(), &rule).unwrap();
+        let mut api = Fake::default();
+        let add = |api: &mut Fake, id: &str, raw: &str| {
+            db.save(&message(id, raw)).unwrap();
+            api.live.insert(id.into(), message(id, raw));
+        };
+        for id in ["1", "2", "4", "5"] {
+            add(&mut api, id, FROM);
+        }
+        add(&mut api, "3", "other@example.org");
+        db.save(&Mail { owner: "b".into(), ..message("6", FROM) }).unwrap();
+        api.live.remove("5");
+        api.live.insert("4".into(), message("4", "changed@example.org"));
+
+        cleanup(&db, &a, &mut api).await.unwrap();
+        assert_eq!(api.moved, ["1", "2"].map(String::from).into());
+        let left: Vec<_> = db.latest(10).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(left, ["6", "4", "3"]);
+        assert_eq!(db.rules()[0].count, 2);
+
+        add(&mut api, "7", FROM);
+        api.fail = true;
+        assert!(cleanup(&db, &a, &mut api).await.is_err());
+        assert_eq!(db.candidates(&a, &rule).unwrap(), ["7"], "kept for retry");
+        api.fail = false;
+        cleanup(&db, &a, &mut api).await.unwrap();
+        assert!(api.moved.contains("7"));
+
+        add(&mut api, "8", FROM);
+        let remove = || db.drop_key("rules", &rule.key()).unwrap();
+        api.on_check = Some(&remove);
+        cleanup(&db, &a, &mut api).await.unwrap();
+        assert!(!api.moved.contains("8"), "rule removed during verification");
+    }
+
+    #[test]
+    fn signals_only_for_new_unread_inbox_mail() {
+        let db = Store::memory();
+        let a = account("a");
+        let seen = |id| Mail { seen: true, ..message(id, FROM) };
+        db.save(&message("10", FROM)).unwrap();
+        assert!(!finish(&db, &a, 20).unwrap(), "initial import is silent");
+        db.save(&seen("10")).unwrap();
+        db.save(&message("10", FROM)).unwrap();
+        db.save(&message("1", FROM)).unwrap();
+        db.save(&Mail { spam: true, ..message("30", FROM) }).unwrap();
+        db.save(&seen("31")).unwrap();
+        db.save(&message("32", FROM)).unwrap();
+        db.remove("a", "32").unwrap();
+        assert!(!finish(&db, &a, 40).unwrap(), "flag change, backfill, spam, read and cleaned");
+        db.save(&message("41", FROM)).unwrap();
+        assert!(finish(&db, &a, 50).unwrap() && !finish(&db, &a, 51).unwrap());
+        db.put("settings", "awesomo", &false).unwrap();
+        db.save(&message("55", FROM)).unwrap();
+        assert!(!finish(&db, &a, 60).unwrap());
+    }
+
+    #[test]
+    fn signal_carries_no_mail_data() {
+        let value: serde_json::Value = serde_json::from_slice(&signal_payload()).unwrap();
+        assert_eq!(value.as_object().unwrap().len(), 4);
+        assert!(value["Stamp"].as_i64().unwrap() > 639_000_000_000_000_000);
+    }
+}

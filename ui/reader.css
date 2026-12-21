@@ -1,0 +1,7 @@
+:root { color-scheme: light dark; --link: #086858; background: #fdfdfd; color: #222 }
+@media (prefers-color-scheme: dark) { :root { --link: #7edac7; background: #2b2b2b; color: #eee } }
+body { font: 15px/1.65 "Segoe UI", sans-serif; overflow-wrap: anywhere; margin: 16px }
+pre { white-space: pre-wrap; font: inherit; margin: 0 }
+a { color: var(--link) }
+img, table { max-width: 100% }
+blockquote { margin: 8px; padding-left: 14px; border-left: 3px solid #8ca }

@@ -1,0 +1,141 @@
+:root {
+  color-scheme: light dark;
+  --page: #f3f3f3; --card: #fdfdfd; --line: #0000001a; --text: #1b1b1b; --dim: #5f5f5f;
+  --hover: #0000000d; --press: #00000008; --control: #ffffffb3; --field: #fff;
+  --accent: #005fb8; --on-accent: #fff; --caution: #9d5d00; --shade: #0000004d;
+  --badge: #1264c5; --badge-text: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #202020; --card: #2b2b2b; --line: #ffffff17; --text: #fff; --dim: #c5c5c5;
+    --hover: #ffffff0f; --press: #ffffff0a; --control: #ffffff0f; --field: #1e1e1e;
+    --accent: #60cdff; --on-accent: #000; --caution: #fce100; --shade: #0000008c;
+  }
+}
+
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+html, body { height: 100%; margin: 0 }
+body {
+  display: flex; flex-direction: column; overflow: hidden; user-select: none; cursor: default;
+  background: var(--page); color: var(--text); font: 14px/20px "Segoe UI Variable Text", "Segoe UI", sans-serif;
+}
+h1, h2, p { margin: 0 }
+h1 { font-size: 17px; font-weight: 600 }
+h2 { font-size: 20px; line-height: 28px; font-weight: 600 }
+.small { font-size: 12px; line-height: 16px }
+.dim { color: var(--dim) }
+.strong { font-weight: 600 }
+.selectable { user-select: text; cursor: text }
+svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 1px }
+
+button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 5px 11px;
+  font: inherit; color: inherit; white-space: nowrap;
+  background: var(--control); border: 1px solid var(--line); border-radius: 4px;
+}
+button:hover { background: var(--hover) }
+button:active { background: var(--press); color: var(--dim) }
+button:disabled { opacity: .4; pointer-events: none }
+button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent }
+button.primary:hover { opacity: .9 }
+button.subtle, button.icon, .menu button { background: none; border-color: transparent }
+button.subtle:hover, button.icon:hover, .menu button:hover { background: var(--hover) }
+button.icon { width: 32px; height: 32px; padding: 0 }
+button.link { padding: 0; border: 0; background: none; color: var(--accent); white-space: normal; text-align: left }
+
+.badge {
+  padding: 2px 6px; border-radius: 5px; font-size: 11px; line-height: 15px; font-weight: 600; white-space: nowrap;
+  background: var(--badge); color: var(--badge-text);
+}
+.badge.spam { display: inline-flex; align-items: center; gap: 4px; background: #e99b1426; color: var(--text) }
+.badge.spam svg { width: 12px; height: 12px; color: var(--caution) }
+
+#split { flex: 1; min-height: 0; display: flex; padding: 12px 12px 0 }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column }
+#listCard { flex: none; width: 360px; container-type: inline-size }
+#readerCard { flex: 1; min-width: 0 }
+#divider { width: 16px; flex: none; cursor: ew-resize; display: grid; place-items: center; touch-action: none; outline: none }
+#divider::before { content: ""; width: 4px; height: 56px; border-radius: 3px; background: var(--dim) }
+#divider:hover::before, #divider:focus-visible::before, #divider.dragging::before { width: 6px }
+/* While dragging, the reader frame must not swallow the pointer. */
+body.resizing iframe { pointer-events: none }
+
+#listHeader { display: flex; align-items: center; gap: 0 8px; padding: 9px 7px 9px 14px; border-bottom: 1px solid var(--line) }
+#count { margin-left: auto }
+#listHeader .icon + .icon { margin-left: -8px }
+@container (width < 330px) {
+  #listHeader { display: grid; grid-template-columns: auto auto 1fr auto auto }
+  #count { grid-row: 2; grid-column: 1 / 4; margin: 0 }
+  #listHeader .icon { grid-row: 1 / 3 }
+  #refreshButton { grid-column: 4 }
+  #menuButton { grid-column: 5 }
+}
+
+#list { flex: 1; overflow-y: auto; padding: 4px; outline-offset: -3px }
+#older { margin: 6px }
+.row {
+  position: relative; display: grid; grid-template-columns: 1fr auto 28px; gap: 3px 10px; padding: 11px 8px 11px 12px;
+  border-radius: 4px; content-visibility: auto; contain-intrinsic-height: auto 86px;
+}
+.row:hover, .row.current { background: var(--hover) }
+.row.current::before { content: ""; position: absolute; left: 0; top: 50%; height: 16px; margin-top: -8px; width: 3px; border-radius: 2px; background: var(--accent) }
+.row > span, .row .account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.row.unread .name, .row.unread .title { font-weight: 700 }
+.row .name { grid-area: 1 / 1 }
+.row .date { grid-area: 1 / 2 }
+.row .title { grid-area: 2 / 1 / 3 / 3 }
+.row .meta { grid-area: 3 / 1 / 4 / 3; display: flex; align-items: center; gap: 6px; min-height: 19px }
+.row .account { flex: 1 }
+.row button { grid-area: 1 / 3 / 4 / 4; align-self: center; width: 28px; height: 28px }
+
+#welcome { margin: auto; max-width: 350px; padding: 16px; display: grid; gap: 12px; text-align: center }
+#connect { display: grid; gap: 8px; width: 245px; margin: 0 auto }
+#pane { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 18px 8px }
+#subject { font-size: 22px; user-select: text; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; flex: none }
+#from { margin-top: 10px; user-select: text; overflow-wrap: anywhere }
+#details { display: flex; align-items: center; gap: 8px; margin-top: 3px }
+#actions { display: flex; gap: 6px; margin: 10px 0; overflow-x: auto; flex: none }
+#body { flex: 1; min-height: 0; display: grid }
+#loading { grid-area: 1 / 1; margin: auto; text-align: center }
+#frame { grid-area: 1 / 1; width: 100%; height: 100%; border: 0; border-radius: 4px }
+
+footer { display: flex; align-items: center; gap: 8px; padding: 9px 12px; min-height: 34px }
+#status { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85 }
+#busy { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: spin 1s linear infinite }
+@keyframes spin { to { rotate: 1turn } }
+
+.menu { inset: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit; box-shadow: 0 8px 16px #00000040; max-width: 420px; max-height: 60vh; overflow: auto }
+.menu button { display: flex; justify-content: flex-start; gap: 10px; width: 100%; min-height: 32px }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px }
+
+dialog {
+  width: min(480px, 100vw - 48px); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); color: inherit; box-shadow: 0 16px 32px #00000059;
+}
+dialog.wide { width: min(700px, 100vw - 48px); height: min(620px, 100vh - 48px) }
+dialog[open] { display: flex }
+dialog form { flex: 1; min-width: 0; display: flex; flex-direction: column }
+dialog::backdrop { background: var(--shade) }
+dialog h2 { padding: 20px 24px 8px; display: flex; align-items: baseline; justify-content: space-between }
+dialog h2 .dim { font-size: 14px; font-weight: 400 }
+.content { flex: 1; overflow-y: auto; padding: 4px 24px 20px; display: flex; flex-direction: column; gap: 12px; white-space: pre-line; overflow-wrap: anywhere }
+.content > button:not(.link) { align-self: flex-start }
+.buttons { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; padding: 16px 24px; border-top: 1px solid var(--line); background: var(--page) }
+.error { color: light-dark(#c42b1c, #ff99a4) }
+.error:empty { display: none }
+.entry { display: flex; align-items: center; gap: 16px }
+.entry > :first-child { flex: 1; min-width: 0 }
+label { display: grid; gap: 4px }
+label.check { display: flex; gap: 8px; align-items: center }
+input, select { accent-color: var(--accent); font: inherit; color: inherit }
+input:not([type=checkbox], [type=color]), select { width: 100%; padding: 5px 10px; background: var(--field); border: 1px solid var(--line); border-bottom-color: var(--dim); border-radius: 4px }
+input[type=checkbox] { width: 18px; height: 18px; margin: 0; flex: none }
+input[type=color] { width: 100%; height: 48px; padding: 2px; background: none; border: 1px solid var(--line); border-radius: 4px }
+details { border: 1px solid var(--line); border-radius: 4px; padding: 8px 12px }
+details > * + * { margin-top: 8px }
+#rules { flex: 1; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px }
+#rules .entry { padding: 10px 0 }
+#rules .entry + .entry { border-top: 1px solid var(--line) }
+#rules p { padding: 20% 15%; text-align: center }

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>swiftbox</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+
+<svg hidden>
+  <symbol id="refresh" viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.7-4M13.5 1.5V5H10"/></symbol>
+  <symbol id="more" viewBox="0 0 16 16"><path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.2"/></symbol>
+  <symbol id="trash" viewBox="0 0 16 16"><path d="M2.5 4h11M6 4V2.5h4V4M3.8 4l.7 9.5h7L12.2 4M6.7 6.5v4.5M9.3 6.5v4.5"/></symbol>
+  <symbol id="read" viewBox="0 0 16 16"><path d="M2 6.5 8 2.5l6 4v7H2zM2 6.5l6 4 6-4"/></symbol>
+  <symbol id="settings" viewBox="0 0 16 16"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></symbol>
+  <symbol id="warning" viewBox="0 0 16 16"><path d="M8 2 1.8 13.5h12.4zM8 6.5v3.3M8 11.7h.01"/></symbol>
+  <symbol id="clip" viewBox="0 0 16 16"><path d="m13 7.5-5 5a3 3 0 0 1-4.3-4.3l5.5-5.5a2 2 0 0 1 2.9 2.9l-5.5 5.4a1 1 0 0 1-1.4-1.4l4.6-4.6"/></symbol>
+</svg>
+
+<main id="split">
+  <section class="card" id="listCard" aria-label="Messages">
+    <header id="listHeader">
+      <h1>All mail</h1>
+      <span class="badge" id="unread" title="Unread in the loaded list" hidden></span>
+      <span class="dim small" id="count"></span>
+      <button class="icon" id="refreshButton" title="Refresh (F5)" aria-label="Refresh"><svg><use href="#refresh"/></svg></button>
+      <button class="icon" id="menuButton" title="More options" aria-label="More options" popovertarget="menu"><svg><use href="#more"/></svg></button>
+    </header>
+    <div id="list" role="listbox" tabindex="0" aria-label="Messages"></div>
+    <button class="subtle" id="older" hidden>Load older mail</button>
+  </section>
+
+  <div id="divider" role="separator" aria-orientation="vertical" aria-label="Resize message list" title="Drag to resize the message list" tabindex="0"></div>
+
+  <section class="card" id="readerCard" aria-label="Reader">
+    <div id="welcome">
+      <h2 id="intro"></h2>
+      <p class="dim" id="hint"></p>
+      <div id="connect" hidden>
+        <button data-connect="microsoft">Sign in with Microsoft</button>
+        <button data-connect="gmail">Gmail via IMAP</button>
+        <button data-connect="purelymail">Purelymail via IMAP</button>
+        <button data-connect="google">Sign in with Google (OAuth)</button>
+        <button class="subtle" id="sample">Try sample mailbox</button>
+      </div>
+    </div>
+    <article id="pane" hidden>
+      <h2 id="subject"></h2>
+      <div id="from"></div>
+      <div class="small dim" id="details"></div>
+      <div id="actions">
+        <button id="delete" title="Move to trash (Delete)"><svg><use href="#trash"/></svg>Delete</button>
+        <button id="block">Always trash sender</button>
+        <button id="images" title="Allow images for this message only. Remote images may reveal that you opened it." hidden>Load images</button>
+        <button id="fullText" hidden>Load full text</button>
+        <button id="files" title="Save attachment" aria-label="Attachments" popovertarget="fileMenu" hidden><svg><use href="#clip"/></svg></button>
+      </div>
+      <div id="body"><p id="loading"></p><iframe id="frame" title="Message" hidden></iframe></div>
+    </article>
+  </section>
+</main>
+
+<footer class="small">
+  <span id="busy" hidden></span>
+  <span id="status" role="status"></span>
+  <span class="dim" id="updated"></span>
+</footer>
+
+<div id="menu" class="menu" popover>
+  <button id="cleanupItem"><svg><use href="#trash"/></svg>Automatic cleanup</button>
+  <button id="readAll"><svg><use href="#read"/></svg>Mark loaded as read</button>
+  <hr>
+  <button id="settingsItem"><svg><use href="#settings"/></svg>Settings</button>
+</div>
+<div id="fileMenu" class="menu" popover></div>
+</html>
