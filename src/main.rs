@@ -273,7 +273,14 @@ fn open(
         use tao::platform::windows::WindowExtWindows;
         use wry::WebViewBuilderExtWindows;
         *app.window.lock() = Some(window.hwnd() as isize);
+        // The features wry turns off by default, among them sending addresses to SmartScreen.
+        let mut arguments = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_string();
+        // Lets tests/windows/drive.py operate the page.
+        if let Some(port) = std::env::var("SWIFTBOX_DEBUG_PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
+            arguments += &format!(" --remote-debugging-port={port}");
+        }
         builder
+            .with_additional_browser_args(arguments)
             .with_https_scheme(true)
             .with_browser_accelerator_keys(false)
             .with_default_context_menus(false)

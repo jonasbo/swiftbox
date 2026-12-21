@@ -129,7 +129,7 @@ local = Path(tempfile.mkdtemp(prefix="swiftbox-drive-"))
 old = local / "Letterbox" / "mail.db"
 seed(old)
 before = hashlib.sha256(old.read_bytes()).digest()
-env = {**os.environ, "LOCALAPPDATA": str(local), "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--remote-debugging-port=9333"}
+env = {**os.environ, "LOCALAPPDATA": str(local), "SWIFTBOX_DEBUG_PORT": "9333"}
 started = time.time()
 app = subprocess.Popen([exe], env=env)
 
