@@ -16,12 +16,13 @@ import tempfile
 import time
 from pathlib import Path
 
-from PIL import ImageGrab
+from PIL import ImageChops, ImageGrab
 from playwright.sync_api import sync_playwright
 
 exe, shots = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 shots.mkdir(parents=True, exist_ok=True)
 user32 = ctypes.windll.user32
+user32.SetProcessDPIAware()
 last_error = None
 
 
@@ -115,6 +116,44 @@ def windows_of(pid):
     return found
 
 
+def on_screen(window):
+    cloaked = wt.DWORD()
+    ctypes.windll.dwmapi.DwmGetWindowAttribute(window, 14, ctypes.byref(cloaked), 4)
+    return user32.IsWindowVisible(window) and not cloaked.value
+
+
+def picture(window):
+    # Leave out the title bar, which Windows animates by itself.
+    area = wt.RECT()
+    user32.GetClientRect(window, ctypes.byref(area))
+    corner = wt.POINT(0, 0)
+    user32.ClientToScreen(window, ctypes.byref(corner))
+    return ImageGrab.grab((corner.x, corner.y, corner.x + area.right, corner.y + area.bottom)).convert("L")
+
+
+def check_first_frame(pid):
+    """The first thing on screen must already be the finished mailbox."""
+    end = time.time() + 20
+    while not (window := next(filter(on_screen, windows_of(pid)), None)):
+        assert time.time() < end, "no window appeared"
+        time.sleep(0.005)
+    # Windows fades new windows in, which takes a moment.
+    time.sleep(0.25)
+    first = picture(window)
+    time.sleep(3)
+    last = picture(window)
+    first.save(shots / "first-frame.png")
+    last.save(shots / "last-frame.png")
+    changed = 1.0
+    if first.size == last.size:
+        histogram = ImageChops.difference(first, last).histogram()
+        changed = sum(histogram[25:]) / sum(histogram)
+    drawn = 1 - max(last.histogram()) / (last.width * last.height)
+    print(f"First frame differs from the finished window in {changed:.2%} of pixels, {drawn:.2%} drawn", flush=True)
+    assert drawn > 0.01, "the finished window is empty"
+    assert changed < 0.005, "the window appeared before it was ready"
+
+
 def browser_processes(folder):
     query = f"@(Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | ? CommandLine -like '*{folder.name}*').Count"
     return int(subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True).stdout)
@@ -202,6 +241,7 @@ with sync_playwright() as playwright:
     print("Memory in tray:", memory(app.pid), "MB", flush=True)
 
     second = subprocess.Popen([exe], env=env)
+    check_first_frame(app.pid)
     assert second.wait(10) == 0
     window = wait("launching again reopens the window", lambda: windows_of(app.pid))[0]
     page = connect(playwright)
