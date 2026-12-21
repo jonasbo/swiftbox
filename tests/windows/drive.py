@@ -145,6 +145,8 @@ def connect(playwright):
             return None
     page = wait("page is running", attempt, 40)
     page.set_default_timeout(10000)
+    # Playwright pretends a light system otherwise.
+    page.emulate_media(color_scheme="null")
     return page
 
 

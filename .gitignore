@@ -4,3 +4,14 @@
 client_secret*.json
 /google.desktop.json
 /microsoft.client.txt
+# Personal data never belongs here: mail, databases, credentials, screenshots of a real mailbox.
+*.eml
+*.mbox
+*.msg
+*.pst
+*.sqlite*
+.env*
+*.pem
+*.key
+/screenshots
+/WebView
