@@ -117,7 +117,8 @@ impl WebMailbox {
                     .headers()
                     .get("Retry-After")
                     .and_then(|v| v.to_str().ok()?.parse().ok())
-                    .unwrap_or(1 << attempt);
+                    .unwrap_or(1 << attempt)
+                    .min(120);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 attempt += 1;
                 continue;
