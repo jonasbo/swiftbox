@@ -641,4 +641,9 @@ document.addEventListener("keydown", event => {
   }
 });
 
-act("ready");
+// The window stays off the screen until the first list is drawn.
+const frame = () => new Promise(resolve => {
+  requestAnimationFrame(resolve);
+  setTimeout(resolve, 100);
+});
+act("ready").then(frame).then(frame).then(() => call("drawn"));

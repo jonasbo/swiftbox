@@ -17,6 +17,7 @@ mod win {
     use windows_sys::{
         Win32::{
             Foundation::*,
+            Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
             Security::{
                 Authorization::ConvertSidToStringSidW, Cryptography::*, GetTokenInformation, TOKEN_QUERY,
                 TOKEN_USER, TokenUser,
@@ -24,7 +25,7 @@ mod win {
             System::{RemoteDesktop::ProcessIdToSessionId, Threading::*},
             UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow},
         },
-        core::w,
+        core::{BOOL, w},
     };
 
     pub const SECURE: bool = true;
@@ -79,6 +80,13 @@ mod win {
             });
             true
         }
+    }
+
+    /// Keeps a window off the screen while it already draws as if it were visible.
+    pub fn cloak(window: isize, cloaked: bool) {
+        let value: BOOL = cloaked.into();
+        // SAFETY: Windows checks the handle and reads four bytes.
+        unsafe { DwmSetWindowAttribute(window as HWND, DWMWA_CLOAK as u32, (&raw const value).cast(), 4) };
     }
 
     /// The pipe AWESOM-O 3000 listens on for this user and session.

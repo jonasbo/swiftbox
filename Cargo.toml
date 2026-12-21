@@ -36,6 +36,7 @@ raw-window-handle = "0.6"
 tray-icon = "0.28"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",

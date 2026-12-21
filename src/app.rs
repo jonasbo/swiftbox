@@ -41,6 +41,8 @@ const RISKY: [&str; 15] = [
 
 /// What the app asks of the window and tray.
 pub enum Output {
+    /// The page has drawn the mailbox, so the window can appear.
+    Reveal,
     /// A message for the page.
     Page(Value),
     Theme(u8),
@@ -61,6 +63,7 @@ pub struct Request {
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Command {
     Ready,
+    Drawn,
     Refresh,
     More,
     Select { owner: String, id: String },
@@ -213,6 +216,7 @@ impl App {
                 self.load_rows();
                 self.refresh(false);
             }
+            Command::Drawn => self.reveal(),
             Command::Refresh => self.refresh(false),
             Command::More => {
                 self.state.lock().limit += PAGE;
@@ -1123,6 +1127,10 @@ impl App {
     }
 
     // The window.
+
+    pub fn reveal(&self) {
+        (self.output)(Output::Reveal);
+    }
 
     /// Whether the window may close now. Otherwise it closes once pending changes are done,
     /// or when the user closes it again.

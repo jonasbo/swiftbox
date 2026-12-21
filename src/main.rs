@@ -158,6 +158,13 @@ fn main() {
                         app.notice(&text);
                     }
                 }
+                Output::Reveal =>
+                {
+                    #[cfg(windows)]
+                    if let Some(window) = *app.window.lock() {
+                        platform::cloak(window, false);
+                    }
+                }
                 Output::Theme(theme) => {
                     if let Some(shell) = &shell {
                         set_theme(shell, theme);
@@ -234,7 +241,9 @@ fn open(
         .with_theme(theme)
         .with_inner_size(size)
         .with_min_inner_size(LogicalSize::new(640, 440))
-        .with_maximized(saved.maximized);
+        .with_maximized(saved.maximized)
+        // On Windows it first gets cloaked, see below.
+        .with_visible(cfg!(not(windows)));
     #[cfg(windows)]
     let builder = {
         use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
@@ -272,7 +281,18 @@ fn open(
     let webview = {
         use tao::platform::windows::WindowExtWindows;
         use wry::WebViewBuilderExtWindows;
-        *app.window.lock() = Some(window.hwnd() as isize);
+        let handle = window.hwnd() as isize;
+        *app.window.lock() = Some(handle);
+        // Stay off the screen until the page has drawn the mailbox. Otherwise an empty window
+        // flashes first. A hidden window would not work: its page does not draw at all.
+        platform::cloak(handle, true);
+        window.set_visible(true);
+        // Never leave the user without a window, even if the page gets stuck.
+        let stuck = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            stuck.reveal();
+        });
         // The features wry turns off by default, among them sending addresses to SmartScreen.
         let mut arguments = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_string();
         // Lets tests/windows/drive.py operate the page.
