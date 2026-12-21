@@ -16,11 +16,13 @@ import tempfile
 import time
 from pathlib import Path
 
+from PIL import ImageGrab
 from playwright.sync_api import sync_playwright
 
 exe, shots = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 shots.mkdir(parents=True, exist_ok=True)
 user32 = ctypes.windll.user32
+last_error = None
 
 
 class Blob(ctypes.Structure):
@@ -69,7 +71,15 @@ def wait(what, check, seconds=20):
             print("OK", what, flush=True)
             return value
         time.sleep(0.2)
+    diagnose()
     raise SystemExit(f"FAILED: {what}")
+
+
+def diagnose():
+    print("App exit code:", app.poll(), "windows:", windows_of(app.pid), "last error:", last_error)
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | % CommandLine"])
+    ImageGrab.grab(all_screens=True).save(shots / "failure.png")
 
 
 def windows_of(pid):
@@ -113,7 +123,9 @@ def connect(playwright):
         try:
             browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:9333")
             return next((p for c in browser.contexts for p in c.pages if "swiftbox" in p.url), None)
-        except Exception:
+        except Exception as e:
+            global last_error
+            last_error = e
             return None
     page = wait("page is running", attempt, 40)
     page.set_default_timeout(10000)

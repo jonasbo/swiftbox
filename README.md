@@ -70,7 +70,7 @@ Needs Windows x64 and a current stable Rust with the MSVC build tools.
 ```powershell
 cargo test
 cargo build --release
-pip install playwright
+pip install playwright pillow
 python tests/windows/drive.py target/release/swiftbox.exe screenshots
 ```
 

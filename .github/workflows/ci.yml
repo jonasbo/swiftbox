@@ -27,7 +27,7 @@ jobs:
         with:
           name: swiftbox
           path: target/release/swiftbox.exe
-      - run: pip install playwright==1.*
+      - run: pip install playwright==1.* pillow
       - name: Drive the real app
         run: python tests/windows/drive.py target/release/swiftbox.exe screenshots
       - uses: actions/upload-artifact@v7
