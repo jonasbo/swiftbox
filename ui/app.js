@@ -66,6 +66,10 @@ const handlers = {
     $("updated").textContent =
       typeof updated === "number" ? "Updated " + time.format(updated) : updated ?? "";
   },
+  undo({ subject }) {
+    $("undo").hidden = subject == null;
+    if (subject != null) $("undoText").textContent = `Deleted “${titleOf({ subject })}”`;
+  },
   reader: renderReader,
   async ask({ ask, title, text, ok }) {
     call("answer", { ask, ok: await confirm(title, text, ok) });
@@ -180,6 +184,40 @@ $("list").onkeydown = event => {
   }
 };
 
+function undo() {
+  if ($("undo").hidden) return;
+  $("list").focus();
+  act("undo");
+}
+
+let searching = false;
+
+/** Searches for what the box says. While one search runs, only the latest text waits. */
+async function search() {
+  $("list").scrollTop = 0;
+  if (searching) return;
+  searching = true;
+  for (let sent = null; sent !== $("search").value;) {
+    sent = $("search").value;
+    await act("search", { text: sent });
+  }
+  searching = false;
+}
+
+$("search").oninput = search;
+$("search").onkeydown = event => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    $("search").value = "";
+    search();
+    $("list").focus();
+  } else if (event.key === "ArrowDown" || event.key === "Enter") {
+    event.preventDefault();
+    $("list").focus();
+    if (!current() && mail.rows.length) select(mail.rows[0]);
+  }
+};
+
 // The reader.
 
 let shown = "";
@@ -206,10 +244,12 @@ function renderPane() {
     return;
   }
   const none = !settings.accounts.length;
+  const missing = !none && !mail.rows.length && $("search").value.trim();
   $("connect").hidden = !none;
-  $("intro").textContent = none ? "Your mail in one place" : mail.rows.length ? "Select a message" : "No messages yet";
+  $("intro").textContent = none ? "Your mail in one place" : mail.rows.length ? "Select a message" : missing ? "No matches" : "No messages yet";
   $("hint").textContent = none ? "Connect Outlook, Gmail or Purelymail to read your inbox and spam together."
-    : mail.rows.length ? "Choose a message from the list to read it here." : "New messages will appear here.";
+    : mail.rows.length ? "Choose a message from the list to read it here." : missing ? mail.more ? "Load older mail to search further back." : "No sender or subject contains these words."
+    : "New messages will appear here.";
 }
 
 function renderReader(message) {
@@ -400,6 +440,7 @@ function applySettings() {
   setBadge(settings.badge);
   if (!resizing) setListWidth(settings.listWidth);
   const count = settings.accounts.length;
+  $("searchBox").hidden = !count;
   $("count").textContent = count === 1 ? "1 account" : count + " accounts";
   renderList();
   renderRules();
@@ -624,6 +665,7 @@ for (const [menu, opener] of [["menu", "menuButton"], ["fileMenu", "files"]]) {
   });
 }
 
+$("undoButton").onclick = undo;
 $("refreshButton").onclick = () => act("refresh");
 $("older").onclick = () => act("more");
 $("delete").onclick = () => { const m = current(); if (m) trash(m); };
@@ -638,6 +680,15 @@ document.addEventListener("keydown", event => {
   if (event.key === "F5") {
     event.preventDefault();
     act("refresh");
+  } else if (event.ctrlKey && !event.shiftKey && !event.altKey && !document.querySelector("dialog")) {
+    const key = event.key.toLowerCase();
+    if (key === "f" && !$("searchBox").hidden) {
+      event.preventDefault();
+      $("search").select();
+    } else if (key === "z" && !event.target.matches("input")) {
+      event.preventDefault();
+      undo();
+    }
   }
 });
 

@@ -26,11 +26,13 @@ use std::{
 use tokio::{
     sync::{Notify, Semaphore, oneshot},
     task::AbortHandle,
-    time::sleep,
+    time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
 const PAGE: usize = 100;
+/// How long a deletion can be taken back. The server only hears of it afterwards.
+const UNDO: Duration = Duration::from_secs(8);
 const BADGE_BLUE: u32 = 0x1264C5;
 /// Embedded images are limited to this many bytes per message.
 const IMAGE_BUDGET: usize = 900_000;
@@ -68,6 +70,8 @@ enum Command {
     More,
     Select { owner: String, id: String },
     Trash { owner: String, id: String },
+    Undo,
+    Search { text: String },
     ReadAll,
     AddRule { all: bool },
     RemoveRule { key: String },
@@ -96,6 +100,8 @@ type Key = (String, String);
 struct State {
     rows: Vec<Mail>,
     limit: usize,
+    /// Only mail matching this text is listed.
+    search: String,
     has_more: bool,
     current: Option<Key>,
     /// Counts selections, so late results of an earlier one can be dropped.
@@ -109,6 +115,8 @@ struct State {
     tentative: Option<Key>,
     /// Changes shown to the user but not yet confirmed by the server.
     deleting: HashSet<Key>,
+    /// Deletions that can still be taken back, newest last.
+    undoable: Vec<Undo>,
     reading: HashSet<Key>,
     marking_all: bool,
     running: HashMap<String, CancellationToken>,
@@ -123,6 +131,14 @@ struct State {
     asks: HashMap<u64, oneshot::Sender<bool>>,
     dialog: bool,
     closing: bool,
+}
+
+/// A deletion waiting for its time to run out.
+struct Undo {
+    key: Key,
+    subject: String,
+    /// Ends the wait early: true takes the deletion back, false carries it out now.
+    decide: oneshot::Sender<bool>,
 }
 
 pub struct App {
@@ -225,6 +241,17 @@ impl App {
             }
             Command::Select { owner, id } => self.select(Some((owner, id))),
             Command::Trash { owner, id } => self.trash((owner, id)).await,
+            Command::Undo => {
+                let mut s = self.state.lock();
+                if let Some(undo) = s.undoable.pop() {
+                    let _ = undo.decide.send(true);
+                    self.push_undo(&s);
+                }
+            }
+            Command::Search { text } => {
+                self.state.lock().search = text;
+                self.load_rows();
+            }
             Command::ReadAll => self.read_all().await,
             Command::AddRule { all } => self.add_rule(all)?,
             Command::RemoveRule { key } => {
@@ -332,6 +359,11 @@ impl App {
         self.push_status(&s);
     }
 
+    /// Offers to take back the newest deletion, or nothing.
+    fn push_undo(&self, s: &State) {
+        self.page(json!({"type": "undo", "subject": s.undoable.last().map(|u| &u.subject)}));
+    }
+
     fn push_settings(&self) {
         let accounts = self.db.accounts();
         let mut rules = self.db.rules();
@@ -370,7 +402,7 @@ impl App {
     /// cannot complete between reading a row and showing it.
     fn load_rows(self: &Arc<Self>) {
         let mut s = self.state.lock();
-        let loaded = match self.db.latest(s.limit + 1) {
+        let loaded = match self.db.search(&s.search, s.limit + 1) {
             Ok(rows) => rows,
             Err(e) => {
                 s.status = e.to_string();
@@ -537,6 +569,10 @@ impl App {
     /// Stops all work on an account and waits until its sync has ended.
     async fn stop_account(&self, key: &str) {
         self.stop_preload();
+        self.finish_deletions(&mut self.state.lock(), |owner| owner == key);
+        while self.state.lock().deleting.iter().any(|(owner, _)| owner == key) {
+            sleep(Duration::from_millis(50)).await;
+        }
         if let Some(cancel) = self.state.lock().running.get(key) {
             cancel.cancel();
         }
@@ -849,7 +885,7 @@ impl App {
 
     async fn trash(self: &Arc<Self>, key: Key) {
         let _busy = Busy::new(self, |a| &a.pending);
-        let mail = {
+        let (mail, decision) = {
             let mut s = self.state.lock();
             let Some(at) = s.rows.iter().position(|m| m.key() == key) else { return };
             if !s.deleting.insert(key.clone()) {
@@ -860,8 +896,18 @@ impl App {
             }
             let mail = s.rows.remove(at);
             self.push_rows(&s);
-            mail
+            let (decide, decision) = oneshot::channel();
+            if !s.closing {
+                s.undoable.push(Undo { key: key.clone(), subject: mail.subject.clone(), decide });
+                self.push_undo(&s);
+            }
+            (mail, decision)
         };
+        if self.taken_back(&key, decision).await {
+            self.state.lock().deleting.remove(&key);
+            self.status("Message restored");
+            return self.load_rows();
+        }
         self.status("Moving to trash…");
         let result = self.trash_on_server(&mail).await;
         self.state.lock().deleting.remove(&key);
@@ -871,6 +917,31 @@ impl App {
             Err(e) => format!("Couldn’t confirm the move. {e}"),
         });
         self.load_rows();
+    }
+
+    /// Waits until a deletion is taken back or final.
+    async fn taken_back(&self, key: &Key, mut decision: oneshot::Receiver<bool>) -> bool {
+        if let Ok(decided) = timeout(UNDO, &mut decision).await {
+            return decided.unwrap_or(false);
+        }
+        {
+            let mut s = self.state.lock();
+            if let Some(at) = s.undoable.iter().position(|u| u.key == *key) {
+                s.undoable.remove(at);
+                self.push_undo(&s);
+                return false;
+            }
+        }
+        // The decision was made just as the time ran out.
+        decision.await.unwrap_or(false)
+    }
+
+    /// Carries out waiting deletions of the chosen accounts without further delay.
+    fn finish_deletions(&self, s: &mut State, chosen: impl Fn(&str) -> bool) {
+        for undo in s.undoable.extract_if(.., |u| chosen(&u.key.0)) {
+            let _ = undo.decide.send(false);
+        }
+        self.push_undo(s);
     }
 
     async fn trash_on_server(&self, mail: &Mail) -> Result<bool> {
@@ -1140,6 +1211,7 @@ impl App {
             return true;
         }
         s.status = "Finishing mailbox changes… Close again to exit immediately.".into();
+        self.finish_deletions(&mut s, |_| true);
         self.push_status(&s);
         let app = self.clone();
         tokio::spawn(async move {
@@ -1186,6 +1258,7 @@ impl App {
             self.leave(&mut s);
             s.rows.clear();
             s.limit = PAGE;
+            s.search.clear();
             drop(s);
             (self.output)(Output::Tooltip("swiftbox · Checking every 5 minutes".into()));
         }
@@ -1271,7 +1344,7 @@ mod tests {
                     }
                 }
             };
-            tokio::time::timeout(Duration::from_secs(5), wait).await.expect("page message")
+            tokio::time::timeout(Duration::from_secs(20), wait).await.expect("page message")
         }
         async fn sample(&mut self) -> Value {
             self.send(json!({"cmd": "sample"})).await;
@@ -1297,15 +1370,69 @@ mod tests {
         assert_eq!(seen, [true, false, false, false, false, false]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn trash_updates_the_list_at_once() {
         let mut page = Page::new();
         page.sample().await;
         page.send(json!({"cmd": "trash", "owner": "demo", "id": "0"})).await;
         let rows = page.until(|m| m["type"] == "rows" && m["rows"].as_array().unwrap().len() == 5).await;
         assert!(rows["current"].is_null());
+        page.until(|m| m["type"] == "undo" && m["subject"] == "Saturday by the water").await;
+        assert_eq!(page.app.db.latest(9).unwrap().len(), 6, "nothing is final yet");
+        page.until(|m| m["type"] == "undo" && m["subject"].is_null()).await;
         page.until(|m| m["text"] == "Moved to trash").await;
         assert_eq!(page.app.db.latest(9).unwrap().len(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn undo_restores_the_newest_deletion_first() {
+        let mut page = Page::new();
+        page.sample().await;
+        for id in ["1", "3"] {
+            page.send(json!({"cmd": "trash", "owner": "demo", "id": id})).await;
+            page.until(|m| m["type"] == "undo").await;
+        }
+        page.send(json!({"cmd": "undo"})).await;
+        page.until(|m| m["type"] == "undo" && m["subject"] == "The coastal edition").await;
+        let rows = page.until(|m| m["type"] == "rows").await;
+        let ids: Vec<_> = rows["rows"].as_array().unwrap().iter().map(|m| m["id"].clone()).collect();
+        assert_eq!(ids, ["0", "2", "3", "4", "5"]);
+        page.until(|m| m["text"] == "Moved to trash").await;
+        let left: Vec<_> = page.app.db.latest(9).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(left, ["0", "2", "3", "4", "5"]);
+        // Too late now.
+        page.send(json!({"cmd": "undo"})).await;
+        page.until(|m| m["type"] == "reply").await;
+        assert_eq!(page.app.db.latest(9).unwrap().len(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_or_removing_an_account_finishes_deletions_at_once() {
+        let mut page = Page::new();
+        page.sample().await;
+        let started = tokio::time::Instant::now();
+        page.send(json!({"cmd": "trash", "owner": "demo", "id": "1"})).await;
+        page.until(|m| m["type"] == "undo").await;
+        page.app.stop_account("demo").await;
+        assert_eq!(page.app.db.latest(9).unwrap().len(), 5);
+        page.send(json!({"cmd": "trash", "owner": "demo", "id": "3"})).await;
+        page.until(|m| m["subject"] == "A few ideas for the studio").await;
+        assert!(!page.app.may_close());
+        page.until(|m| m["text"] == "Moved to trash").await;
+        assert_eq!(page.app.db.latest(9).unwrap().len(), 4);
+        assert!(started.elapsed() < UNDO);
+    }
+
+    #[tokio::test]
+    async fn search_narrows_the_list() {
+        let mut page = Page::new();
+        page.sample().await;
+        page.send(json!({"cmd": "search", "text": "outlet WEEKEND"})).await;
+        let rows = page.until(|m| m["type"] == "rows" && m["rows"].as_array().unwrap().len() < 6).await;
+        assert_eq!(rows["rows"][0]["subject"], "Weekend prices are here");
+        assert!(rows["rows"].as_array().unwrap().len() == 1 && rows["current"].is_null());
+        page.send(json!({"cmd": "search", "text": " "})).await;
+        page.until(|m| m["type"] == "rows" && m["rows"].as_array().unwrap().len() == 6).await;
     }
 
     #[tokio::test]
@@ -1331,7 +1458,7 @@ mod tests {
         assert!(page.app.db.latest(9).unwrap().iter().all(|m| m.seen));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn failed_changes_are_rolled_back() {
         let mut page = Page::new();
         let db = &page.app.db;
