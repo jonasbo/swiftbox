@@ -49,6 +49,8 @@ pub enum Output {
     /// The user minimized the window and nothing is pending anymore.
     ToTray,
     Tooltip(String),
+    /// New inbox mail to notify the user of.
+    Arrived(Vec<Mail>),
     Exit,
 }
 
@@ -85,12 +87,14 @@ enum Command {
     Badge { value: u32 },
     Tray { value: bool },
     Awesomo { value: bool },
+    Notify { value: bool },
+    Startup { value: bool },
     ListWidth { value: f64 },
     Dialog { open: bool },
     Answer { ask: u64, ok: bool },
 }
 
-type Key = (String, String);
+pub type Key = (String, String);
 
 #[derive(Default)]
 struct State {
@@ -116,6 +120,10 @@ struct State {
     errors: BTreeMap<String, String>,
     preload: Option<AbortHandle>,
     select_first: bool,
+    /// Mail from a clicked notification, opened once the page can show it.
+    wanted: Option<Key>,
+    /// Whether the page is running.
+    ready: bool,
     status: String,
     updated: Value,
     signing_in: Option<CancellationToken>,
@@ -212,6 +220,7 @@ impl App {
     async fn run(self: &Arc<Self>, command: Command) -> Result<Value> {
         match command {
             Command::Ready => {
+                self.state.lock().ready = true;
                 self.push_settings();
                 self.load_rows();
                 self.refresh(false);
@@ -280,6 +289,15 @@ impl App {
                 self.db.put("settings", "awesomo", &value)?;
                 self.push_settings();
             }
+            Command::Notify { value } => {
+                self.db.put("settings", "notify", &value)?;
+                self.push_settings();
+            }
+            Command::Startup { value } => {
+                let done = platform::set_startup(value);
+                self.push_settings();
+                done?;
+            }
             Command::ListWidth { value } => {
                 self.db.put("settings", "listWidth", &value.clamp(240.0, 4000.0))?;
             }
@@ -297,10 +315,6 @@ impl App {
 
     fn page(&self, message: Value) {
         (self.output)(Output::Page(message));
-    }
-
-    fn flag(&self, key: &str) -> bool {
-        self.db.get::<Option<bool>>("settings", key).flatten() != Some(false)
     }
 
     pub fn theme(&self) -> u8 {
@@ -342,8 +356,10 @@ impl App {
             "type": "settings",
             "theme": self.theme(),
             "badge": self.db.get::<Option<u32>>("settings", "badgeColor").flatten().unwrap_or(BADGE_BLUE),
-            "tray": self.flag("tray"),
-            "awesomo": self.flag("awesomo"),
+            "tray": self.db.flag("tray"),
+            "awesomo": self.db.flag("awesomo"),
+            "notify": self.db.flag("notify"),
+            "startup": platform::startup(),
             "listWidth": self.db.get::<f64>("settings", "listWidth").filter(|w| *w > 0.0).unwrap_or(360.0),
             "microsoft": microsoft.map(|r| json!({"client": r.client, "personal": r.personal_only})),
             "accounts": accounts.iter().map(|a| json!({
@@ -409,10 +425,23 @@ impl App {
             self.leave(&mut s);
         }
         let first = std::mem::take(&mut s.select_first).then(|| s.rows.first().map(Mail::key)).flatten();
+        let wanted = if s.ready { s.wanted.take() } else { None };
+        let wanted = wanted.filter(|key| s.rows.iter().any(|m| m.key() == *key));
         self.push_rows(&s);
         drop(s);
-        if first.is_some() {
-            self.select(first);
+        if let Some(key) = wanted.or(first) {
+            self.select(Some(key));
+        }
+    }
+
+    /// Opens a message from a notification, once the page runs. Ignores mail that is gone.
+    pub fn open_mail(self: &Arc<Self>, key: Key) {
+        let mut s = self.state.lock();
+        s.wanted = Some(key);
+        let ready = s.ready;
+        drop(s);
+        if ready {
+            self.load_rows();
         }
     }
 
@@ -484,11 +513,16 @@ impl App {
                 });
             }
         };
+        let arrived = |mail| {
+            if self.db.flag("notify") {
+                (self.output)(Output::Arrived(mail));
+            }
+        };
         let work = async {
             if account.demo {
                 remote::cleanup(&self.db, account, &mut Sample(&self.db, account)).await
             } else {
-                remote::sync(&self.db, account, more, &changed).await
+                remote::sync(&self.db, account, more, &changed, &arrived).await
             }
         };
         let result = tokio::select! {
@@ -1153,7 +1187,7 @@ impl App {
 
     /// Moves to the tray once nothing needs the window anymore.
     pub fn window_minimized(self: &Arc<Self>) {
-        if self.minimized.swap(true, SeqCst) || !self.flag("tray") {
+        if self.minimized.swap(true, SeqCst) || !self.db.flag("tray") {
             return;
         }
         let app = self.clone();
@@ -1169,7 +1203,7 @@ impl App {
                     break;
                 }
             }
-            if app.flag("tray") {
+            if app.db.flag("tray") {
                 (app.output)(Output::ToTray);
             }
         });
@@ -1184,6 +1218,7 @@ impl App {
             self.stop_preload();
             let mut s = self.state.lock();
             self.leave(&mut s);
+            s.ready = false;
             s.rows.clear();
             s.limit = PAGE;
             drop(s);
@@ -1295,6 +1330,22 @@ mod tests {
         }
         let seen: Vec<_> = page.app.db.latest(9).unwrap().iter().map(|m| m.seen).collect();
         assert_eq!(seen, [true, false, false, false, false, false]);
+    }
+
+    #[tokio::test]
+    async fn clicked_notification_opens_its_message_once_the_page_runs() {
+        let mut page = Page::new();
+        page.sample().await;
+        let key = page.app.state.lock().rows[2].key();
+        page.app.set_background(true);
+        page.app.open_mail(key.clone());
+        page.app.load_rows();
+        assert!(page.app.state.lock().current.is_none(), "nothing is read without a window");
+        page.send(json!({"cmd": "ready"})).await;
+        page.until(|m| m["document"].is_u64()).await;
+        assert_eq!(page.app.state.lock().current, Some(key));
+        page.app.open_mail(("gone".into(), "1".into()));
+        assert!(page.app.state.lock().wanted.is_none());
     }
 
     #[tokio::test]

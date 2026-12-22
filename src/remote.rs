@@ -117,8 +117,15 @@ pub async fn cleanup(db: &Store, account: &Account, remote: &mut impl Remote) ->
     Ok(())
 }
 
-/// Checks one account: new mail and flags, then cleanup, then the companion signal.
-pub async fn sync(db: &Store, account: &Account, more: bool, changed: &(dyn Fn() + Sync)) -> Result<()> {
+/// Checks one account: new mail and flags, then cleanup. Then reports mail that just arrived
+/// to `arrived` and the companion.
+pub async fn sync(
+    db: &Store,
+    account: &Account,
+    more: bool,
+    changed: &(dyn Fn() + Sync),
+    arrived: &(dyn Fn(Vec<Mail>) + Sync),
+) -> Result<()> {
     let started = chrono::Utc::now().timestamp_millis();
     let mut mailbox = Mailbox::open(account, db).await?;
     let scan = || db.has_rules(account);
@@ -133,22 +140,26 @@ pub async fn sync(db: &Store, account: &Account, more: bool, changed: &(dyn Fn()
         Mailbox::Web(_) => None,
     };
     mailbox.release();
-    if finish(db, account, started)? {
-        signal().await;
+    let arrivals = finish(db, account, started)?;
+    if !arrivals.is_empty() {
+        arrived(arrivals);
+        if db.flag("awesomo") {
+            signal().await;
+        }
     }
     warning.map_or(Ok(()), |text| Err(Error::new(text)))
 }
 
-/// Whether this check found new unread inbox mail worth a signal.
+/// The new unread inbox mail this check found.
 /// The first successful check of an account only sets the baseline.
-fn finish(db: &Store, account: &Account, started: i64) -> Result<bool> {
+fn finish(db: &Store, account: &Account, started: i64) -> Result<Vec<Mail>> {
     let since = db.get::<i64>(&account.key, "alertSince").unwrap_or(0);
-    let enabled = db.get::<Option<bool>>("settings", "awesomo").flatten() != Some(false);
     db.atomic(|| {
-        let notify = !account.demo && since > 0 && enabled && db.has_arrivals(&account.key, since)?;
+        let arrivals =
+            if account.demo || since == 0 { Vec::new() } else { db.arrivals(&account.key, since)? };
         db.clear_arrivals(&account.key)?;
         db.put(&account.key, "alertSince", &started)?;
-        Ok(notify)
+        Ok(arrivals)
     })
 }
 
@@ -243,12 +254,15 @@ mod tests {
     }
 
     #[test]
-    fn signals_only_for_new_unread_inbox_mail() {
+    fn reports_only_new_unread_inbox_mail() {
         let db = Store::memory();
         let a = account("a");
         let seen = |id| Mail { seen: true, ..message(id, FROM) };
         db.save(&message("10", FROM)).unwrap();
-        assert!(!finish(&db, &a, 20).unwrap(), "initial import is silent");
+        let finish = |started| -> Vec<String> {
+            finish(&db, &a, started).unwrap().into_iter().map(|m| m.id).collect()
+        };
+        assert!(finish(20).is_empty(), "initial import is silent");
         db.save(&seen("10")).unwrap();
         db.save(&message("10", FROM)).unwrap();
         db.save(&message("1", FROM)).unwrap();
@@ -256,12 +270,11 @@ mod tests {
         db.save(&seen("31")).unwrap();
         db.save(&message("32", FROM)).unwrap();
         db.remove("a", "32").unwrap();
-        assert!(!finish(&db, &a, 40).unwrap(), "flag change, backfill, spam, read and cleaned");
+        assert!(finish(40).is_empty(), "flag change, backfill, spam, read and cleaned");
         db.save(&message("41", FROM)).unwrap();
-        assert!(finish(&db, &a, 50).unwrap() && !finish(&db, &a, 51).unwrap());
-        db.put("settings", "awesomo", &false).unwrap();
-        db.save(&message("55", FROM)).unwrap();
-        assert!(!finish(&db, &a, 60).unwrap());
+        db.save(&message("42", FROM)).unwrap();
+        assert_eq!(finish(50), ["42", "41"]);
+        assert!(finish(51).is_empty(), "reported once");
     }
 
     #[test]

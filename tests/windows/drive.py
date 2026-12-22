@@ -1,9 +1,10 @@
-"""Drives the built exe on Windows: import from the original app, reader, theme, tray, exit.
+"""Drives the built exe on Windows: import from the original app, reader, theme, tray, startup, exit.
 
 Usage: python drive.py swiftbox.exe screenshot-folder
 Uses only made-up mail in a temporary folder. No account is contacted.
 """
 
+import atexit
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import winreg
 from pathlib import Path
 
 from PIL import ImageChops, ImageGrab
@@ -173,6 +175,30 @@ started = time.time()
 app = subprocess.Popen([exe], env=env)
 
 
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def startup_command():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as key:
+            return winreg.QueryValueEx(key, "swiftbox")[0]
+    except FileNotFoundError:
+        return None
+
+
+def restore_startup(command):
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, access=winreg.KEY_SET_VALUE) as key:
+        if command:
+            winreg.SetValueEx(key, "swiftbox", 0, winreg.REG_SZ, command)
+        elif startup_command():
+            winreg.DeleteValue(key, "swiftbox")
+
+
+# A real installation on this computer keeps its choice.
+atexit.register(restore_startup, startup_command())
+restore_startup(None)
+
+
 def connect(playwright):
     def attempt():
         try:
@@ -224,6 +250,11 @@ with sync_playwright() as playwright:
     page.locator("#settingsItem").click()
     page.locator("select").select_option("Dark")
     wait("dark theme", lambda: page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"))
+    startup = page.get_by_label("Start with Windows")
+    assert not startup.is_checked()
+    assert page.get_by_label("Windows notification").is_checked()
+    startup.click()
+    wait("starting with Windows is registered", lambda: startup_command() == f'"{exe}" --tray')
     page.screenshot(path=shots / "3-settings.png")
     page.get_by_role("button", name="Done").click()
     page.locator("#menuButton").click()
@@ -250,6 +281,27 @@ with sync_playwright() as playwright:
     user32.PostMessageW(window, 0x10, 0, 0)
     assert app.wait(20) == 0
     print("OK closing the window exits", flush=True)
+
+    app = subprocess.Popen(startup_command(), env=env)
+    time.sleep(5)
+    assert app.poll() is None and not windows_of(app.pid) and browser_processes(local) == 0
+    assert subprocess.Popen(startup_command(), env=env).wait(10) == 0
+    time.sleep(1)
+    assert not windows_of(app.pid)
+    print("OK Windows starts it in the tray, without a window", flush=True)
+    assert subprocess.Popen([exe], env=env).wait(10) == 0
+    window = wait("launching opens the window from the tray", lambda: windows_of(app.pid))[0]
+    page = connect(playwright)
+    wait("mail is listed", lambda: page.locator(".row").count() == 2)
+    page.locator("#menuButton").click()
+    page.locator("#settingsItem").click()
+    startup = page.get_by_label("Start with Windows")
+    assert startup.is_checked()
+    startup.click()
+    wait("starting with Windows is removed", lambda: startup_command() is None)
+    page.get_by_role("button", name="Done").click()
+    user32.PostMessageW(window, 0x10, 0, 0)
+    assert app.wait(20) == 0
 
 assert hashlib.sha256(old.read_bytes()).digest() == before
 print("OK the original database is unchanged")

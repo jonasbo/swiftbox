@@ -419,6 +419,13 @@ function openSettings() {
   tray.input.onchange = () => act("tray", { value: tray.input.checked });
   const robot = checkbox("Notify AWESOM-O of new inbox mail", settings.awesomo);
   robot.input.onchange = () => act("awesomo", { value: robot.input.checked });
+  const alerts = checkbox("Show a Windows notification for new inbox mail", settings.notify);
+  alerts.input.onchange = () => act("notify", { value: alerts.input.checked });
+  const startup = checkbox("Start with Windows, in the notification area", settings.startup);
+  startup.input.onchange = () => call("startup", { value: startup.input.checked }).catch(error => {
+    startup.input.checked = settings.startup;
+    notice("Something went wrong", error.message);
+  });
   const accounts = el("div", { style: "display: contents" });
   renderAccounts = () => accounts.replaceChildren(...settings.accounts.flatMap(a => [
     el("div", { className: "entry" }, el("div", {}, a.email, el("div", { className: "small dim" }, a.kind)),
@@ -430,7 +437,7 @@ function openSettings() {
     title: "Settings",
     cancel: "Done",
     content: [
-      el("label", {}, "Theme", theme), color, tray.node, robot.node,
+      el("label", {}, "Theme", theme), color, startup.node, tray.node, alerts.node, robot.node,
       paragraph("Accounts", "strong"), accounts,
       ...Object.entries(connect).map(([, { label, run }]) => button(label, run)),
       el("details", {}, el("summary", {}, "OAuth app setup"),

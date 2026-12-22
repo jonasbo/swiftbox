@@ -118,6 +118,11 @@ impl Store {
         self.run("DELETE FROM data WHERE owner=? AND k=?", [owner, key])
     }
 
+    /// A setting that is on until the user turns it off.
+    pub fn flag(&self, key: &str) -> bool {
+        self.get::<Option<bool>>("settings", key).flatten() != Some(false)
+    }
+
     pub fn accounts(&self) -> Vec<Account> {
         self.all("accounts")
     }
@@ -255,16 +260,16 @@ impl Store {
         self.query("SELECT id FROM mail WHERE owner=? AND addr=?", [&a.key, &rule.address], |r| r.get(0))
     }
 
-    /// New unread inbox mail since the last check, dated `since` or later.
-    pub fn has_arrivals(&self, owner: &str, since: i64) -> Result<bool> {
+    /// New unread inbox mail since the last check, dated `since` or later, newest first.
+    pub fn arrivals(&self, owner: &str, since: i64) -> Result<Vec<Mail>> {
         let rows = self.query(
-            "SELECT 1 FROM arrivals a JOIN mail m ON m.owner=a.owner AND m.id=a.id
+            "SELECT m.v FROM arrivals a JOIN mail m ON m.owner=a.owner AND m.id=a.id
              WHERE a.owner=? AND m.t>=? AND m.seen=0
-             AND json_extract(CAST(m.v AS TEXT),'$.Spam')=0 LIMIT 1",
+             AND json_extract(CAST(m.v AS TEXT),'$.Spam')=0 ORDER BY m.t DESC",
             params![owner, since],
-            |_| Ok(()),
+            |r| r.get::<_, Vec<u8>>(0),
         )?;
-        Ok(!rows.is_empty())
+        Ok(rows.iter().filter_map(|v| serde_json::from_slice(v).ok()).collect())
     }
 
     pub fn clear_arrivals(&self, owner: &str) -> Result<()> {

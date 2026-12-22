@@ -55,7 +55,11 @@ Registrations are saved for your Windows user and reused. Replace them under **S
 
 Minimizing moves swiftbox to the notification area. The window and its browser processes end, and mail is checked every five minutes instead of every minute. Double-click the icon or start swiftbox.exe again to reopen. Right-click for **Check now** and **Exit swiftbox**. Closing the window exits the app. Turn this off in Settings to minimize normally.
 
-After a check finds new unread inbox mail, swiftbox sends AWESOM-O 3000 a local signal with only a timestamp. Turn this off in Settings too.
+**Settings → Start with Windows** opens swiftbox in the notification area when you sign in. It is off at first. Turn it on again after moving the exe.
+
+When a check finds new unread inbox mail, Windows shows a notification with the sender and subject. Click it to open the message. More than three new messages in an account share one notification. Spam and mail that a cleanup rule removes stay silent. Notifications disappear when you exit swiftbox. Turn them off in Settings, for example if others can see your screen.
+
+After such a check, swiftbox also sends AWESOM-O 3000 a local signal with only a timestamp. Turn this off in Settings too.
 
 ## Privacy
 
@@ -85,9 +89,10 @@ To build in OAuth registrations, put the Microsoft application ID in `microsoft.
 | `src/remote.rs` | Sync, cleanup and the AWESOM-O signal |
 | `src/web.rs`, `src/imap.rs` | Microsoft Graph and Gmail, IMAP |
 | `src/oauth.rs` | Browser sign-in and app registrations |
+| `src/notify.rs` | Windows notifications |
 | `src/store.rs` | SQLite cache and the import |
 | `src/reader.rs` | Message sanitizing |
-| `src/platform.rs` | Windows encryption, single instance and named pipe |
+| `src/platform.rs` | Windows encryption, startup, single instance and named pipe |
 | `ui/` | The interface |
 
 On Linux the app starts for development, with the sample mailbox only.

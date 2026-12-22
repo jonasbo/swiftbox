@@ -5,6 +5,7 @@ mod app;
 mod error;
 mod imap;
 mod mail;
+mod notify;
 mod oauth;
 mod platform;
 mod reader;
@@ -12,7 +13,7 @@ mod remote;
 mod store;
 mod web;
 
-use app::{App, Output, Placement};
+use app::{App, Key, Output, Placement};
 use std::{borrow::Cow, path::PathBuf, sync::Arc, sync::atomic::Ordering::SeqCst};
 use tao::{
     dpi::{LogicalSize, PhysicalSize},
@@ -33,9 +34,15 @@ const ORIGIN: &str = "swiftbox://localhost/";
 
 const PAGE_POLICY: &str = "default-src 'none'; script-src 'self' swiftbox:; style-src 'self' swiftbox: 'unsafe-inline'; frame-src 'self' swiftbox:; base-uri 'none'; form-action 'none'";
 
+/// Starts in the notification area. Used when Windows starts the app.
+const TRAY_ARGUMENT: &str = "--tray";
+
 enum Message {
     App(Output),
     Show,
+    /// A notification was clicked. It names the message unless it covers several.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Clicked(Option<Key>),
     #[cfg_attr(not(windows), allow(dead_code))]
     Check,
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -64,7 +71,8 @@ fn main() {
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     let proxy = events.create_proxy();
     let show = proxy.clone();
-    if !platform::single_instance(move || drop(show.send_event(Message::Show))) {
+    let start_in_tray = std::env::args().any(|a| a == TRAY_ARGUMENT);
+    if !platform::single_instance(start_in_tray, move || drop(show.send_event(Message::Show))) {
         return;
     }
     let folder = data_folder();
@@ -95,10 +103,17 @@ fn main() {
     let mut context = WebContext::new(Some(folder.join("WebView")));
     let mut shell: Option<Shell> = None;
     let mut tray = tray::Tray::new(&proxy);
+    let clicks = proxy.clone();
+    let mut notifier =
+        notify::Notifier::new(&folder, move |key| drop(clicks.send_event(Message::Clicked(key))));
 
     events.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         match event {
+            Event::NewEvents(StartCause::Init) if start_in_tray && tray.show().is_ok() => {
+                app.set_background(true);
+                app.refresh(false);
+            }
             Event::NewEvents(StartCause::Init) => match open(target, &app, &mut context) {
                 Ok(opened) => shell = Some(opened),
                 Err(e) => {
@@ -130,7 +145,10 @@ fn main() {
                     _ => {}
                 }
             }
-            Event::UserEvent(Message::Show) => {
+            Event::UserEvent(message @ (Message::Show | Message::Clicked(_))) => {
+                if let Message::Clicked(Some(key)) = message {
+                    app.open_mail(key);
+                }
                 if let Some(shell) = &shell {
                     shell.window.set_minimized(false);
                     shell.window.set_focus();
@@ -171,6 +189,7 @@ fn main() {
                     }
                 }
                 Output::Tooltip(text) => tray.tooltip(text),
+                Output::Arrived(mail) => notifier.show(&mail),
                 Output::ToTray => {
                     let Some(open) = shell.take_if(|s| s.window.is_minimized()) else { return };
                     match tray.show() {
@@ -195,6 +214,8 @@ fn main() {
                     *flow = ControlFlow::Exit;
                 }
             },
+            // Without the app, clicking them would do nothing.
+            Event::LoopDestroyed => notifier.clear(),
             _ => {}
         }
     });
