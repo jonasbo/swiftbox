@@ -82,7 +82,9 @@ body.resizing iframe { pointer-events: none }
 .row:hover, .row.current { background: var(--hover) }
 .row.current::before { content: ""; position: absolute; left: 0; top: 50%; height: 16px; margin-top: -8px; width: 3px; border-radius: 2px; background: var(--accent) }
 .row > span, .row .account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.row.unread .name, .row.unread .title { font-weight: 700 }
+.row.unread .name, .row.unread .title, .unread-title { font-weight: 700 }
+/* The chosen color, made darker or lighter where needed to stay readable on the card. */
+.row.unread .title, .unread-title { color: light-dark(oklch(from var(--badge) min(l, .48) c h), oklch(from var(--badge) max(l, .8) c h)) }
 .row .name { grid-area: 1 / 1 }
 .row .date { grid-area: 1 / 2 }
 .row .title { grid-area: 2 / 1 / 3 / 3 }

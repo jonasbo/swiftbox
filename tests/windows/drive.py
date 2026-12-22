@@ -197,6 +197,10 @@ with sync_playwright() as playwright:
     wait("mail was imported", lambda: page.locator(".row").count() == 2)
     assert page.locator(".row .spam").count() == 1
     assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--badge')") == "#c50f1f"
+    assert page.locator(".row .badge:not(.spam)").count() == 0
+    colors = page.locator(".row").first.evaluate("row => ['.title', '.name'].map(s => getComputedStyle(row.querySelector(s)).color)")
+    assert colors[0] != colors[1], colors
+    print("OK unread titles are colored", flush=True)
 
     page.locator(".row", has_text="Mira").click()
     reader = page.frame_locator("#frame")
