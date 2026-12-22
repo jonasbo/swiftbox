@@ -109,11 +109,11 @@ function rowNode(m) {
     el("span", { className: "date small dim" }, dateOf(m)),
     el("span", { className: "title" }, titleOf(m)),
     el("div", { className: "meta" },
-      m.seen ? null : el("span", { className: "badge" }, "Unread"),
       el("span", { className: "account small dim" }, accountOf(m)),
       m.spam ? spamBadge() : null),
     remove);
   node.setAttribute("role", "option");
+  if (!m.seen) node.setAttribute("aria-description", "Unread");
   node.onclick = () => select(m);
   return node;
 }
@@ -454,8 +454,8 @@ function openSettings() {
   const theme = el("select", {}, ...["System", "Light", "Dark"].map(name => el("option", {}, name)));
   theme.selectedIndex = settings.theme;
   theme.onchange = () => act("theme", { value: theme.selectedIndex });
-  const color = button("Unread badge color", pickColor);
-  color.append(el("span", { className: "badge" }, "Unread"));
+  const color = button("Unread color", pickColor);
+  color.append(el("span", { className: "unread-title" }, "Unread"));
   const tray = checkbox("Check mail every 5 minutes when minimized", settings.tray);
   tray.input.onchange = () => act("tray", { value: tray.input.checked });
   const robot = checkbox("Notify AWESOM-O of new inbox mail", settings.awesomo);
@@ -490,12 +490,12 @@ function openSettings() {
 }
 
 async function pickColor() {
-  const input = el("input", { type: "color", value: hex(settings.badge), "aria-label": "Badge color" });
+  const input = el("input", { type: "color", value: hex(settings.badge), "aria-label": "Unread color" });
   const value = () => parseInt(input.value.slice(1), 16);
   input.oninput = () => setBadge(value());
   const reset = button("Reset to blue", () => { input.value = "#1264c5"; setBadge(value()); });
-  const preview = el("div", {}, el("span", { className: "badge" }, "Unread"));
-  if (!await dialog({ title: "Unread badge color", ok: "Save", content: [input, preview, reset], submit: () => call("badge", { value: value() }) }))
+  const preview = el("div", { className: "unread-title" }, "Unread mail title");
+  if (!await dialog({ title: "Unread color", ok: "Save", content: [input, preview, reset], submit: () => call("badge", { value: value() }) }))
     setBadge(settings.badge);
 }
 
