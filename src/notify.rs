@@ -91,7 +91,7 @@ mod win {
         pub fn new(folder: &Path, click: impl Fn(Option<Key>) + Send + Sync + 'static) -> Self {
             let key = format!(r"Software\Classes\AppUserModelId\{ID}");
             let icon = folder.join("notification.png");
-            let _ = set_registry(&key, "DisplayName", "swiftbox");
+            let _ = set_registry(&key, "DisplayName", "SwiftBox");
             if std::fs::write(&icon, include_bytes!("../assets/notification.png")).is_ok() {
                 let _ = set_registry(&key, "IconUri", &icon.to_string_lossy());
             }

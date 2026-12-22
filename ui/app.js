@@ -643,7 +643,7 @@ function openCleanup() {
     title: "Automatic cleanup",
     aside: summary,
     wide: true,
-    content: [filter, older, list, paragraph("Rules move all mail from a domain and its subdomains to trash while swiftbox is running. Removing a rule stops future cleanup. Restore previous messages from trash in your mail service.", "small dim")],
+    content: [filter, older, list, paragraph("Rules move all mail from a domain and its subdomains to trash while SwiftBox is running. Removing a rule stops future cleanup. Restore previous messages from trash in your mail service.", "small dim")],
   }).then(() => { renderRules = () => {}; });
 }
 
@@ -681,7 +681,7 @@ function applySettings() {
   $("searchBox").hidden = !count;
   $("count").textContent = count === 1 ? "1 account" : count + " accounts";
   $("update").hidden = !settings.update;
-  $("update").title = `Install swiftbox ${settings.update} and open it again`;
+  $("update").title = `Install SwiftBox ${settings.update} and open it again`;
   renderList();
   renderRules();
   renderAccounts();
@@ -725,7 +725,7 @@ function openSettings() {
         paragraph("Changes apply to new sign-ins. Connected accounts keep their existing registration."),
         button("Microsoft app setup", () => setup(false)), " ",
         button("Google app setup", () => setup(true))),
-      paragraph("swiftbox " + settings.version),
+      paragraph("SwiftBox " + settings.version),
     ],
   }).then(() => { renderAccounts = () => {}; });
 }
@@ -766,9 +766,9 @@ function addImap(gmail) {
       paragraph(`${gmail ? "imap.gmail.com" : "imap.purelymail.com"}  ·  993  ·  SSL/TLS`, "strong"),
       el("label", {}, "Full email address", email),
       el("label", {}, gmail ? "Google app password" : "Mailbox or app password", password),
-      gmail ? paragraph("Enable 2-Step Verification and generate an app password for swiftbox. Your regular Google password won’t work. If app passwords are unavailable, choose Google OAuth instead.") : null,
+      gmail ? paragraph("Enable 2-Step Verification and generate an app password for SwiftBox. Your regular Google password won’t work. If app passwords are unavailable, choose Google OAuth instead.") : null,
       gmail ? linkButton("Create a Google app password", "https://myaccount.google.com/apppasswords") : null,
-      paragraph("swiftbox checks the connection before saving your credentials with Windows user protection."),
+      paragraph("SwiftBox checks the connection before saving your credentials with Windows user protection."),
       hasGlobalRule() ? paragraph("Your all-account rules will move matching existing and future messages to trash.", "strong") : null,
     ],
     async submit(progress) {
@@ -799,7 +799,7 @@ async function signIn(google) {
     return;
   }
   if (first === "waiting") {
-    dialog({ title: "Finish signing in in your browser", cancel: "Cancel sign-in", content: [paragraph("swiftbox continues as soon as your browser is done.")] })
+    dialog({ title: "Finish signing in in your browser", cancel: "Cancel sign-in", content: [paragraph("SwiftBox continues as soon as your browser is done.")] })
       .then(() => { if (pending) call("cancelSignIn"); });
     const box = document.querySelector("dialog:last-of-type");
     await result;
@@ -812,7 +812,7 @@ async function signIn(google) {
 
 function setup(google, thenSignIn = false) {
   const ok = thenSignIn ? "Save and sign in" : "Save";
-  const intro = paragraph("This copy of swiftbox needs one desktop app registration for this provider. You can reuse it for every account.");
+  const intro = paragraph("This copy of SwiftBox needs one desktop app registration for this provider. You can reuse it for every account.");
   if (google) {
     const chosen = el("div", { className: "strong" });
     const pick = button("Choose downloaded JSON…", async () => {
@@ -829,10 +829,10 @@ function setup(google, thenSignIn = false) {
         linkButton("Open Gmail API", "https://console.cloud.google.com/apis/library/gmail.googleapis.com"),
         paragraph("2. Configure Google Auth Platform. For personal testing choose External, add your Gmail addresses as test users and add the gmail.modify scope under Data Access."),
         linkButton("Open Google Auth Platform", "https://console.cloud.google.com/auth/overview"),
-        paragraph("3. Create a Desktop app client and download its JSON file. swiftbox only reads the client ID and desktop secret."),
+        paragraph("3. Create a Desktop app client and download its JSON file. SwiftBox only reads the client ID and desktop secret."),
         linkButton("Create Google OAuth client", "https://console.cloud.google.com/auth/clients/create"),
         pick, chosen,
-        paragraph("Google includes sending access with the permission required for trash. swiftbox has no send action."),
+        paragraph("Google includes sending access with the permission required for trash. SwiftBox has no send action."),
       ],
       submit: () => call("saveRegistration", { google, client: "", personal: false }),
     });
@@ -843,7 +843,7 @@ function setup(google, thenSignIn = false) {
     title: "Set up Microsoft once", ok,
     content: [
       intro,
-      paragraph("1. Choose the supported account type from your swiftbox registration. For Outlook.com, Hotmail or Live, use personal accounts."),
+      paragraph("1. Choose the supported account type from your SwiftBox registration. For Outlook.com, Hotmail or Live, use personal accounts."),
       personal.node,
       paragraph("Uncheck for registrations supporting both work or school and personal accounts."),
       linkButton("Open Microsoft app registrations", "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"),

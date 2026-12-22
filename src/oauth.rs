@@ -236,7 +236,7 @@ pub async fn sign_in(account: &Account, db: &Store) -> Result<String> {
     ];
     let token = request_token(account, &grant).await?;
     if token.refresh.is_empty() {
-        return Err(Error::new("The provider did not allow swiftbox to stay signed in."));
+        return Err(Error::new("The provider did not allow SwiftBox to stay signed in."));
     }
     db.save_token(&account.key, &token, true)?;
     Ok(token.access)
@@ -279,8 +279,8 @@ async fn receive(stream: TcpStream, state: &str) -> Option<Result<String>> {
         header.clear();
     }
     let (status, text) = match &result {
-        Some(Ok(_)) => ("200 OK", "Signed in. You can close this tab and return to swiftbox."),
-        Some(Err(_)) => ("200 OK", "Sign-in was not completed. Return to swiftbox to try again."),
+        Some(Ok(_)) => ("200 OK", "Signed in. You can close this tab and return to SwiftBox."),
+        Some(Err(_)) => ("200 OK", "Sign-in was not completed. Return to SwiftBox to try again."),
         None => ("404 Not Found", "Not found."),
     };
     let page = format!(

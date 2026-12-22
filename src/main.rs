@@ -93,10 +93,10 @@ fn main() {
     };
     let mut greeting = match db.import(&local_folder().join("Letterbox").join("mail.db")) {
         Ok(true) => Some(
-            "Your accounts, rules and settings from Inbox were copied to swiftbox. The original stays as it was. Close it, so both apps don’t clean up the same mail.".to_string(),
+            "Your accounts, rules and settings from Inbox were copied to SwiftBox. The original stays as it was. Close it, so both apps don’t clean up the same mail.".to_string(),
         ),
         Ok(false) => None,
-        Err(e) => Some(format!("Your accounts from Inbox could not be copied. swiftbox will try again at the next start.\n\n{e}")),
+        Err(e) => Some(format!("Your accounts from Inbox could not be copied. SwiftBox will try again at the next start.\n\n{e}")),
     };
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -244,7 +244,7 @@ fn main() {
 fn fail(text: &str) {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title("swiftbox")
+        .set_title("SwiftBox")
         .set_description(text)
         .show();
 }
@@ -278,7 +278,7 @@ fn open(
         _ => None,
     };
     let builder = WindowBuilder::new()
-        .with_title("swiftbox")
+        .with_title("SwiftBox")
         .with_theme(theme)
         .with_inner_size(size)
         .with_min_inner_size(LogicalSize::new(640, 440))
@@ -354,7 +354,7 @@ fn open(
         builder.build_gtk(window.default_vbox().expect("the window has a container"))
     };
     let webview = webview.map_err(|e| {
-        format!("swiftbox needs the Microsoft Edge WebView2 Runtime, which could not be started.\n\n{e}")
+        format!("SwiftBox needs the Microsoft Edge WebView2 Runtime, which could not be started.\n\n{e}")
     })?;
     let _ = webview.focus();
     let shell = Shell { webview, window, size };
@@ -438,16 +438,16 @@ mod tray {
                     _ => Message::Exit,
                 });
             })));
-            Self { icon: None, text: "swiftbox".into() }
+            Self { icon: None, text: "SwiftBox".into() }
         }
 
         pub fn show(&mut self) -> Result<(), String> {
             let build = || -> Result<TrayIcon, Box<dyn std::error::Error>> {
                 let menu = Menu::with_items(&[
-                    &MenuItem::with_id("open", "Open swiftbox", true, None),
+                    &MenuItem::with_id("open", "Open SwiftBox", true, None),
                     &MenuItem::with_id("check", "Check now", true, None),
                     &PredefinedMenuItem::separator(),
-                    &MenuItem::with_id("exit", "Exit swiftbox", true, None),
+                    &MenuItem::with_id("exit", "Exit SwiftBox", true, None),
                 ])?;
                 Ok(TrayIconBuilder::new()
                     .with_icon(Icon::from_resource(1, Some((32, 32)))?)
