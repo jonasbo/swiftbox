@@ -29,6 +29,14 @@ shots.mkdir(parents=True, exist_ok=True)
 PORT = 9333
 
 
+def peek(p):
+    import base64, io
+    b = io.BytesIO(); p.convert("RGB").save(b, "JPEG", quality=45)
+    d = base64.b64encode(b.getvalue()).decode()
+    for i in range(0, len(d), 4000): print("PEEK" + d[i:i+4000])
+    print("PEEKEND", flush=True)
+
+
 class Blob(ctypes.Structure):
     _fields_ = [("size", wt.DWORD), ("data", ctypes.POINTER(ctypes.c_char))]
 
@@ -85,6 +93,7 @@ def diagnose():
     subprocess.run(["powershell", "-NoProfile", "-Command",
                     "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | % CommandLine"])
     ImageGrab.grab(all_screens=True).save(shots / "failure.png")
+    peek(ImageGrab.grab())
 
 
 def on_screen(window):
@@ -167,6 +176,7 @@ def row_picture(part):
 
 
 def shot(name):
+    if name in ("2-reader", "6-settings", "9-dark"): peek(window.picture())
     window.picture().save(shots / f"{name}.png")
 
 

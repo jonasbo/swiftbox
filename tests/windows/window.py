@@ -105,6 +105,7 @@ class Window:
                     return
                 mouse.scroll(((left + right) // 2, (top + bottom) // 2), -2 if y >= bottom - 4 else 2)
             time.sleep(0.2)
+        self.describe(); __import__("__main__").__dict__.get("diagnose", lambda: 0)()
         raise SystemExit(f"FAILED: nothing to click named {name}")
 
     def message(self):
