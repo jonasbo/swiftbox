@@ -680,6 +680,8 @@ function applySettings() {
   const count = settings.accounts.length;
   $("searchBox").hidden = !count;
   $("count").textContent = count === 1 ? "1 account" : count + " accounts";
+  $("update").hidden = !settings.update;
+  $("update").title = `Install swiftbox ${settings.update} and open it again`;
   renderList();
   renderRules();
   renderAccounts();
@@ -723,6 +725,7 @@ function openSettings() {
         paragraph("Changes apply to new sign-ins. Connected accounts keep their existing registration."),
         button("Microsoft app setup", () => setup(false)), " ",
         button("Google app setup", () => setup(true))),
+      paragraph("swiftbox " + settings.version),
     ],
   }).then(() => { renderAccounts = () => {}; });
 }
@@ -911,6 +914,11 @@ for (const [menu, opener] of [["menu", "menuButton"], ["fileMenu", "files"]]) {
 }
 
 $("undoButton").onclick = undo;
+$("update").onclick = async () => {
+  $("update").disabled = true;
+  await act("restart");
+  $("update").disabled = false;
+};
 $("refreshButton").onclick = () => act("refresh");
 $("older").onclick = () => act("more");
 $("delete").onclick = () => { const m = current(); if (m) trash(m); };
