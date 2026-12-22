@@ -50,13 +50,14 @@ class Window:
         return found[0] if found else None
 
     def all(self, *kinds):
-        """Everything of these kinds as (kind, name, rectangle, element)."""
-        found = []
+        """Everything of these kinds as (kind, name, rectangle, element), without the title bar."""
+        found, top = [], self.area()[1]
         try:
             root = UIAElementInfo(self.handle) if self.handle else None
             for kind in kinds if root else ():
                 for e in root.descendants(control_type=kind):
-                    found.append((kind, e.name or "", e.rectangle, e))
+                    if e.rectangle.bottom > top:
+                        found.append((kind, e.name or "", e.rectangle, e))
         except COMError:
             # Something went away while looking.
             return []

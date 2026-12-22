@@ -1,0 +1,21 @@
+name: Quick
+on: push
+permissions:
+  contents: read
+  actions: read
+jobs:
+  quick:
+    strategy:
+      fail-fast: false
+      matrix:
+        script: ["drive.py target/release/swiftbox.exe", install.py]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh run download 51150434655 -n swiftbox -D target/release
+      - run: pip install playwright==1.* pillow pywinauto==0.6.*
+      - run: dotnet tool install -g vpk --version 1.2.0
+      - run: python tests/windows/${{ matrix.script }} screenshots
