@@ -2,13 +2,15 @@
 //! is sent and reports what the user did.
 
 use crate::{
+    domain,
     error::{Error, Result},
     imap,
-    mail::{Account, Mail, Preview, Rule, sender},
+    mail::{Account, Mail, Preview, Rule, cutoff, sender},
     oauth::{self, Registration},
     platform, reader,
-    remote::{self, Mailbox, Remote},
+    remote::{self, Job, Mailbox, Remote},
     store::Store,
+    unsubscribe,
     web::WebMailbox,
 };
 use futures_util::future::join_all;
@@ -70,35 +72,106 @@ enum Command {
     Drawn,
     Refresh,
     More,
-    Select { owner: String, id: String },
-    Trash { owner: String, id: String },
+    Select {
+        owner: String,
+        id: String,
+    },
+    Trash {
+        owner: String,
+        id: String,
+    },
     Undo,
-    Search { text: String },
+    Search {
+        text: String,
+    },
     ReadAll,
-    AddRule { all: bool },
-    RemoveRule { key: String },
+    /// How much mail each domain has.
+    Domains {
+        owner: String,
+        days: u32,
+    },
+    /// Loads all older mail while the overview is open, so its counts are complete.
+    Count {
+        on: bool,
+    },
+    /// Trashes mail from whole domains, once or from now on.
+    Clean {
+        domains: Vec<String>,
+        owner: String,
+        days: u32,
+        always: bool,
+    },
+    RemoveRule {
+        key: String,
+    },
+    /// Turns rules for one address into rules for its domain.
+    WidenRules {
+        keys: Vec<String>,
+    },
+    Unsubscribe,
     Images,
     FullText,
-    SaveFile { index: usize },
+    SaveFile {
+        index: usize,
+    },
     Sample,
-    AddImap { gmail: bool, email: String, password: String },
-    SignIn { google: bool },
+    AddImap {
+        gmail: bool,
+        email: String,
+        password: String,
+    },
+    SignIn {
+        google: bool,
+    },
     CancelSignIn,
     PickGoogle,
-    SaveRegistration { google: bool, client: String, personal: bool },
-    RemoveAccount { key: String },
-    Theme { value: u8 },
-    Badge { value: u32 },
-    Tray { value: bool },
-    Awesomo { value: bool },
-    Notify { value: bool },
-    Startup { value: bool },
-    ListWidth { value: f64 },
-    Dialog { open: bool },
-    Answer { ask: u64, ok: bool },
+    SaveRegistration {
+        google: bool,
+        client: String,
+        personal: bool,
+    },
+    RemoveAccount {
+        key: String,
+    },
+    Theme {
+        value: u8,
+    },
+    Badge {
+        value: u32,
+    },
+    Tray {
+        value: bool,
+    },
+    Awesomo {
+        value: bool,
+    },
+    Notify {
+        value: bool,
+    },
+    Startup {
+        value: bool,
+    },
+    ListWidth {
+        value: f64,
+    },
+    Dialog {
+        open: bool,
+    },
+    Answer {
+        ask: u64,
+        ok: bool,
+    },
 }
 
 pub type Key = (String, String);
+
+/// Mail to trash once. The window stays open until it is done.
+struct Purge {
+    rule: Rule,
+    /// Whether the running check includes it.
+    started: bool,
+    _busy: Busy,
+}
 
 #[derive(Default)]
 struct State {
@@ -123,6 +196,10 @@ struct State {
     undoable: Vec<Undo>,
     reading: HashSet<Key>,
     marking_all: bool,
+    purges: Vec<Purge>,
+    /// Messages that one-time cleanup moved during this check.
+    moved: usize,
+    counting: bool,
     running: HashMap<String, CancellationToken>,
     again: Option<bool>,
     errors: BTreeMap<String, String>,
@@ -143,8 +220,7 @@ struct State {
 
 /// A deletion waiting for its time to run out.
 struct Undo {
-    key: Key,
-    subject: String,
+    mail: Mail,
     /// Ends the wait early: true takes the deletion back, false carries it out now.
     decide: oneshot::Sender<bool>,
 }
@@ -236,7 +312,11 @@ impl App {
     async fn run(self: &Arc<Self>, command: Command) -> Result<Value> {
         match command {
             Command::Ready => {
-                self.state.lock().ready = true;
+                {
+                    let mut s = self.state.lock();
+                    s.ready = true;
+                    s.counting = false;
+                }
                 self.push_settings();
                 self.load_rows();
                 self.refresh(false);
@@ -262,7 +342,16 @@ impl App {
                 self.load_rows();
             }
             Command::ReadAll => self.read_all().await,
-            Command::AddRule { all } => self.add_rule(all)?,
+            Command::Domains { owner, days } => return self.domains(&owner, days),
+            Command::Count { on } => {
+                self.state.lock().counting = on;
+                if on {
+                    self.refresh(false);
+                }
+            }
+            Command::Clean { domains, owner, days, always } => self.clean(&domains, &owner, days, always)?,
+            Command::WidenRules { keys } => self.widen_rules(&keys)?,
+            Command::Unsubscribe => return self.unsubscribe().await.map(Value::Bool),
             Command::RemoveRule { key } => {
                 self.db.drop_key("rules", &key)?;
                 self.push_settings();
@@ -375,7 +464,7 @@ impl App {
 
     /// Offers to take back the newest deletion, or nothing.
     fn push_undo(&self, s: &State) {
-        self.page(json!({"type": "undo", "subject": s.undoable.last().map(|u| &u.subject)}));
+        self.page(json!({"type": "undo", "subject": s.undoable.last().map(|u| &u.mail.subject)}));
     }
 
     fn push_settings(&self) {
@@ -404,7 +493,9 @@ impl App {
                 },
             })).collect::<Vec<_>>(),
             "rules": rules.iter().map(|r| json!({
-                "key": r.key(), "address": r.address, "count": r.count,
+                "key": r.key(), "address": r.address, "count": r.count, "days": r.days,
+                "exact": r.is_exact(), "domain": domain::of(&r.address),
+                "caution": caution(&accounts, domain::of(&r.address)),
                 "account": if r.scope == "*" { "All accounts" } else {
                     accounts.iter().find(|a| a.key == r.scope).map_or("Disconnected account", |a| &a.email)
                 },
@@ -427,22 +518,12 @@ impl App {
         };
         let accounts: HashMap<String, Account> =
             self.db.accounts().into_iter().map(|a| (a.key.clone(), a)).collect();
-        let blocked: HashSet<Key> = self.db.rules().into_iter().map(|r| (r.scope, r.address)).collect();
+        let mut rules = self.db.rules();
+        rules.extend(s.purges.iter().map(|p| p.rule.clone()));
         // Hide mail that cleanup is about to move, unless its account cannot be reached.
-        let hidden = |m: &Mail, a: &Account| {
-            !s.errors.contains_key(&a.key)
-                && !m.address.is_empty()
-                && (blocked.contains(&(a.key.clone(), m.address.clone()))
-                    || !a.demo && blocked.contains(&("*".into(), m.address.clone())))
-        };
-        let more_online = accounts.values().any(|a| {
-            let unlisted = |k| self.db.get::<String>(&a.key, k).as_deref() != Some("");
-            if a.imap {
-                self.db.get(&a.key, "imap.more") == Some(true)
-            } else {
-                a.google && !a.demo && (unlisted("INBOX") || unlisted("SPAM"))
-            }
-        });
+        let hidden =
+            |m: &Mail, a: &Account| !s.errors.contains_key(&a.key) && rules.iter().any(|r| r.matches(a, m));
+        let more_online = accounts.values().any(|a| self.more_online(a));
         let has_more = loaded.len() > s.limit || more_online;
         let rows = loaded
             .into_iter()
@@ -451,8 +532,18 @@ impl App {
             .filter(|m| !s.deleting.contains(&m.key()))
             .map(|m| Mail { seen: m.seen || s.reading.contains(&m.key()), ..m })
             .collect::<Vec<_>>();
+        // Cleanup moves this mail anyway, so taking its deletion back would promise too much.
+        let settled: HashSet<Key> = s
+            .undoable
+            .iter()
+            .filter(|u| accounts.get(&u.mail.owner).is_some_and(|a| hidden(&u.mail, a)))
+            .map(|u| u.mail.key())
+            .collect();
         s.has_more = has_more;
         s.rows = rows;
+        if !settled.is_empty() {
+            self.finish_deletions(&mut s, |m| settled.contains(&m.key()));
+        }
         if s.current.as_ref().is_some_and(|key| !s.rows.iter().any(|m| m.key() == *key)) {
             self.leave(&mut s);
         }
@@ -471,9 +562,23 @@ impl App {
         let mut s = self.state.lock();
         s.wanted = Some(key);
         let ready = s.ready;
+        // A search could leave the message out of the list.
+        if !std::mem::take(&mut s.search).is_empty() {
+            self.page(json!({"type": "search", "text": ""}));
+        }
         drop(s);
         if ready {
             self.load_rows();
+        }
+    }
+
+    /// Whether the server has older mail that was never listed.
+    fn more_online(&self, a: &Account) -> bool {
+        let unlisted = |k| self.db.get::<String>(&a.key, k).as_deref() != Some("");
+        if a.imap {
+            self.db.get(&a.key, "imap.more") == Some(true)
+        } else {
+            a.google && !a.demo && (unlisted("INBOX") || unlisted("SPAM"))
         }
     }
 
@@ -485,7 +590,7 @@ impl App {
                 json!({
                     "owner": m.owner, "id": m.id, "name": m.name, "address": m.address, "subject": m.subject,
                     "time": (m.time != crate::mail::UNKNOWN_TIME).then_some(m.time),
-                    "spam": m.spam, "seen": m.seen,
+                    "spam": m.spam, "seen": m.seen, "domain": domain::of(&m.address),
                 })
             })
             .collect();
@@ -510,14 +615,22 @@ impl App {
             return;
         }
         if accounts.is_empty() {
+            s.purges.clear();
             s.status = "No accounts connected".into();
             s.updated = Value::Null;
             return self.push_status(&s);
         }
         s.errors.clear();
         s.running = accounts.iter().map(|a| (a.key.clone(), CancellationToken::new())).collect();
-        s.status = if accounts.iter().any(|a| self.db.has_rules(a)) {
-            "Checking mail and scanning for blocked senders…".into()
+        s.moved = 0;
+        for purge in &mut s.purges {
+            purge.started = true;
+        }
+        let once: Vec<Rule> = s.purges.iter().map(|p| p.rule.clone()).collect();
+        s.status = if !once.is_empty() {
+            "Moving mail to trash…".into()
+        } else if accounts.iter().any(|a| self.db.has_rules(a)) {
+            "Checking mail and scanning for blocked domains…".into()
         } else {
             "Checking mail…".into()
         };
@@ -526,12 +639,12 @@ impl App {
         (self.output)(Output::Tooltip("swiftbox · Checking mail…".into()));
         let app = self.clone();
         tokio::spawn(async move {
-            join_all(accounts.iter().map(|a| app.sync_account(a, more))).await;
+            join_all(accounts.iter().map(|a| app.sync_account(a, more, &once))).await;
             app.synced(&accounts);
         });
     }
 
-    async fn sync_account(self: &Arc<Self>, account: &Account, more: bool) {
+    async fn sync_account(self: &Arc<Self>, account: &Account, more: bool, once: &[Rule]) {
         let Some(cancel) = self.state.lock().running.get(&account.key).cloned() else { return };
         self.db.begin_sync(&account.key);
         let changed = || {
@@ -550,11 +663,22 @@ impl App {
                 (self.output)(Output::Arrived(mail));
             }
         };
+        let moved = |count| {
+            if !once.is_empty() {
+                let mut s = self.state.lock();
+                s.moved += count;
+                s.status = format!("Moving mail to trash… {} so far", s.moved);
+                self.push_status(&s);
+            }
+            changed();
+        };
+        let all = || self.state.lock().counting;
         let work = async {
             if account.demo {
-                remote::cleanup(&self.db, account, &mut Sample(&self.db, account)).await
+                remote::cleanup(&self.db, account, once, &mut Sample(&self.db, account), &moved).await
             } else {
-                remote::sync(&self.db, account, more, &changed, &arrived).await
+                let job = Job { more, all: &all, once, changed: &changed, moved: &moved, arrived: &arrived };
+                remote::sync(&self.db, account, &job).await
             }
         };
         let result = tokio::select! {
@@ -583,6 +707,15 @@ impl App {
         } else {
             "Up to date".into()
         };
+        let purges = s.purges.len();
+        s.purges.retain(|p| !p.started);
+        if s.purges.len() < purges {
+            let moved = match s.moved {
+                1 => "Moved 1 message to trash".into(),
+                n => format!("Moved {n} messages to trash"),
+            };
+            s.status = if complete { moved } else { format!("{moved} • {}", s.status) };
+        }
         self.push_status(&s);
         let again = s.again.take();
         drop(s);
@@ -603,7 +736,7 @@ impl App {
     /// Stops all work on an account and waits until its sync has ended.
     async fn stop_account(&self, key: &str) {
         self.stop_preload();
-        self.finish_deletions(&mut self.state.lock(), |owner| owner == key);
+        self.finish_deletions(&mut self.state.lock(), |m| m.owner == key);
         while self.state.lock().deleting.iter().any(|(owner, _)| owner == key) {
             sleep(Duration::from_millis(50)).await;
         }
@@ -704,23 +837,43 @@ impl App {
     async fn open(self: Arc<Self>, account: Account, mail: Mail, version: u64) {
         let result = self.read_preview(&account, &mail, false).await;
         let html = result.as_ref().map(|p| reader::render(p, None)).unwrap_or_default();
-        let mut s = self.state.lock();
-        if s.selection != version {
-            return;
-        }
-        match result {
-            Ok(preview) => {
-                self.show(&mut s, preview, html);
-                if let Some(key) = s.tentative.take() {
-                    let busy = Busy::new(&self, |a| &a.pending);
-                    let app = self.clone();
-                    tokio::spawn(async move { app.mark(vec![(key, mail.spam)], busy).await });
+        let outdated = result.as_ref().is_ok_and(|p| !p.list_checked) && !account.demo && !mail.spam;
+        let shown = {
+            let mut s = self.state.lock();
+            if s.selection != version {
+                return;
+            }
+            match result {
+                Ok(preview) => {
+                    self.show(&mut s, preview, html);
+                    if let Some(key) = s.tentative.take() {
+                        let busy = Busy::new(&self, |a| &a.pending);
+                        let app = self.clone();
+                        let spam = mail.spam;
+                        tokio::spawn(async move { app.mark(vec![(key, spam)], busy).await });
+                    }
+                    true
+                }
+                Err(e) => {
+                    self.keep_unread(&mut s);
+                    self.push_rows(&s);
+                    self.page(json!({"type": "reader", "error": e.to_string()}));
+                    false
                 }
             }
-            Err(e) => {
-                self.keep_unread(&mut s);
-                self.push_rows(&s);
-                self.page(json!({"type": "reader", "error": e.to_string()}));
+        };
+        // Previews cached by older versions lack the unsubscribe address. The message is
+        // already shown, so a failure needs no attention.
+        if shown
+            && outdated
+            && let Ok(preview) = self.download_preview(&account, &mail, false).await
+        {
+            let mut s = self.state.lock();
+            if s.selection == version
+                && let Some(displayed) = &mut s.displayed
+            {
+                displayed.unsubscribe = preview.unsubscribe;
+                self.push_unsubscribe(&s);
             }
         }
     }
@@ -734,6 +887,10 @@ impl App {
         if let Some(preview) = cached.filter(|_| !bundled) {
             return Ok(preview);
         }
+        self.download_preview(account, mail, bundled).await
+    }
+
+    async fn download_preview(&self, account: &Account, mail: &Mail, bundled: bool) -> Result<Preview> {
         let mut mailbox = Mailbox::open(account, &self.db).await?;
         let preview = mailbox.body(&mail.id, bundled).await?;
         mailbox.release();
@@ -752,6 +909,50 @@ impl App {
                 .map(|f| json!({"name": f.display_name(), "size": f.size})).collect::<Vec<_>>(),
         }));
         s.displayed = Some(preview);
+        self.push_unsubscribe(s);
+    }
+
+    /// How to leave the open message's mailing list. Answering spam only confirms the address.
+    fn list_address(s: &State) -> Option<crate::mail::Unsubscribe> {
+        let key = s.current.as_ref()?;
+        s.rows.iter().find(|m| m.key() == *key).filter(|m| !m.spam)?;
+        s.displayed.as_ref()?.unsubscribe.clone()
+    }
+
+    fn push_unsubscribe(&self, s: &State) {
+        self.page(json!({"type": "unsubscribe", "offer": Self::list_address(s).is_some()}));
+    }
+
+    /// Returns whether the sender confirmed it.
+    async fn unsubscribe(self: &Arc<Self>) -> Result<bool> {
+        let Some(list) = Self::list_address(&self.state.lock()) else { return Ok(false) };
+        let host = unsubscribe::host(&list.url);
+        let mut reason = "This sender uses a web page to unsubscribe.".to_string();
+        if list.one_click {
+            let text = format!(
+                "Ask {host} to take you off this mailing list? The sender learns that your address is in use. Mail you already have stays where it is."
+            );
+            if !self.ask("Unsubscribe?", text, "Unsubscribe").await {
+                return Ok(false);
+            }
+            let _busy = Busy::new(self, |a| &a.pending);
+            self.status("Unsubscribing…");
+            match unsubscribe::send(&list.url).await {
+                Ok(()) => {
+                    self.status(format!("Unsubscribed through {host}"));
+                    return Ok(true);
+                }
+                Err(e) => {
+                    self.status("Couldn’t unsubscribe automatically");
+                    reason = format!("The sender didn’t confirm it. {e}");
+                }
+            }
+        }
+        let text = format!("{reason} Open the page in your browser?\n\n{}", list.url);
+        if self.ask("Open unsubscribe page?", text, "Open").await {
+            oauth::open_browser(&list.url)?;
+        }
+        Ok(false)
     }
 
     fn show_document(&self, s: &mut State, html: String, images: bool) {
@@ -932,7 +1133,7 @@ impl App {
             self.push_rows(&s);
             let (decide, decision) = oneshot::channel();
             if !s.closing {
-                s.undoable.push(Undo { key: key.clone(), subject: mail.subject.clone(), decide });
+                s.undoable.push(Undo { mail: mail.clone(), decide });
                 self.push_undo(&s);
             }
             (mail, decision)
@@ -960,7 +1161,7 @@ impl App {
         }
         {
             let mut s = self.state.lock();
-            if let Some(at) = s.undoable.iter().position(|u| u.key == *key) {
+            if let Some(at) = s.undoable.iter().position(|u| u.mail.key() == *key) {
                 s.undoable.remove(at);
                 self.push_undo(&s);
                 return false;
@@ -970,9 +1171,9 @@ impl App {
         decision.await.unwrap_or(false)
     }
 
-    /// Carries out waiting deletions of the chosen accounts without further delay.
-    fn finish_deletions(&self, s: &mut State, chosen: impl Fn(&str) -> bool) {
-        for undo in s.undoable.extract_if(.., |u| chosen(&u.key.0)) {
+    /// Carries out the chosen waiting deletions without further delay.
+    fn finish_deletions(&self, s: &mut State, chosen: impl Fn(&Mail) -> bool) {
+        for undo in s.undoable.extract_if(.., |u| chosen(&u.mail)) {
             let _ = undo.decide.send(false);
         }
         self.push_undo(s);
@@ -1055,17 +1256,120 @@ impl App {
         self.push_rows(&s);
     }
 
-    fn add_rule(self: &Arc<Self>, all: bool) -> Result<()> {
-        let mail = {
-            let s = self.state.lock();
-            s.rows.iter().find(|m| Some(m.key()) == s.current).cloned()
-        };
-        let Some(mail) = mail.filter(|m| !m.address.is_empty()) else { return Ok(()) };
-        let Some(account) = self.db.account(&mail.owner) else { return Ok(()) };
-        let rule = Rule::new(&mail.address, if all && !account.demo { "*" } else { &account.key });
-        if self.db.get::<Rule>("rules", &rule.key()).is_none() {
-            self.db.put("rules", &rule.key(), &rule)?;
+    // Cleaning up by domain.
+
+    /// The domains in the cached mail of one account, or of all with an empty `owner`.
+    /// Counts only what `clean` would move: mail older than `days`, that no cleanup is moving.
+    fn domains(&self, owner: &str, days: u32) -> Result<Value> {
+        #[derive(Default)]
+        struct Entry {
+            count: u64,
+            unread: u64,
+            moving: u64,
+            senders: Vec<(u64, String)>,
         }
+        let accounts = self.db.accounts();
+        let (purges, failed, running) = {
+            let s = self.state.lock();
+            let purges: Vec<Rule> = s.purges.iter().map(|p| p.rule.clone()).collect();
+            (purges, s.errors.clone(), !s.running.is_empty())
+        };
+        let mut rules = self.db.rules();
+        rules.extend(purges);
+        let mut found: HashMap<String, Entry> = HashMap::new();
+        let (mut unknown, mut complete) = (0, !running);
+        for a in accounts.iter().filter(|a| owner.is_empty() || a.key == owner) {
+            complete &= !failed.contains_key(&a.key) && !self.more_online(a);
+            let active = |r: &&Rule| r.applies(a) && r.days <= days && !failed.contains_key(&a.key);
+            let rules: Vec<&Rule> = rules.iter().filter(active).collect();
+            for (address, count, unread) in self.db.senders(&a.key, cutoff(days))? {
+                if address.is_empty() {
+                    unknown += count;
+                    continue;
+                }
+                let entry = found.entry(domain::of(&address).into()).or_default();
+                if rules.iter().any(|r| r.covers(&address)) {
+                    entry.moving += count;
+                    continue;
+                }
+                entry.count += count;
+                entry.unread += unread;
+                match entry.senders.iter_mut().find(|s| s.1 == address) {
+                    Some(sender) => sender.0 += count,
+                    None => entry.senders.push((count, address)),
+                }
+            }
+        }
+        let mut found: Vec<_> = found.into_iter().collect();
+        found.sort_by(|a, b| (b.1.count, &a.0).cmp(&(a.1.count, &b.0)));
+        Ok(json!({
+            "complete": complete, "running": running, "unknown": unknown,
+            "domains": found.into_iter().map(|(name, mut e)| {
+                e.senders.sort_by(|a, b| b.cmp(a));
+                json!({
+                    "domain": name, "count": e.count, "unread": e.unread, "moving": e.moving,
+                    "senders": e.senders.len(), "caution": caution(&accounts, &name),
+                    "top": e.senders.into_iter().take(3).map(|s| s.1).collect::<Vec<_>>(),
+                })
+            }).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// Trashes all mail from these domains, in one account or in all with an empty `owner`.
+    /// The page has already asked for confirmation.
+    fn clean(self: &Arc<Self>, domains: &[String], owner: &str, days: u32, always: bool) -> Result<()> {
+        let accounts = self.db.accounts();
+        let scope = match owner {
+            // The sample is always the only account, and rules for all accounts skip it.
+            "" => accounts.iter().find(|a| a.demo).map_or("*", |a| &a.key),
+            key => &accounts.iter().find(|a| a.key == key).ok_or(Error::new("Account disconnected."))?.key,
+        };
+        let mut rules = Vec::new();
+        for name in domains {
+            if name.is_empty() || domain::of(&format!("@{name}")) != name {
+                return Err(Error::new(format!("{name} is not a sender domain.")));
+            }
+            rules.push(Rule { days, ..Rule::new(name, scope) });
+        }
+        if always {
+            self.db.atomic(|| rules.iter().try_for_each(|rule| self.add_rule(rule)))?;
+        } else {
+            let purges = rules.into_iter().map(|rule| Purge {
+                rule,
+                started: false,
+                _busy: Busy::new(self, |a| &a.pending),
+            });
+            self.state.lock().purges.extend(purges);
+        }
+        self.push_settings();
+        self.load_rows();
+        self.refresh(false);
+        Ok(())
+    }
+
+    /// Stores a rule in place of every rule that it makes pointless.
+    fn add_rule(&self, rule: &Rule) -> Result<()> {
+        let mut count = 0;
+        for old in self.db.rules() {
+            if old.key() == rule.key() || rule.replaces(&old) {
+                count += old.count;
+                self.db.drop_key("rules", &old.key())?;
+            }
+        }
+        self.db.put("rules", &rule.key(), &Rule { count, ..rule.clone() })
+    }
+
+    fn widen_rules(self: &Arc<Self>, keys: &[String]) -> Result<()> {
+        self.db.atomic(|| {
+            for key in keys {
+                // An earlier one may already have replaced this rule.
+                if let Some(rule) = self.db.get::<Rule>("rules", key).filter(Rule::is_exact) {
+                    let address = domain::of(&rule.address).to_string();
+                    self.add_rule(&Rule { address, ..rule })?;
+                }
+            }
+            Ok(())
+        })?;
         self.push_settings();
         self.load_rows();
         self.refresh(false);
@@ -1218,7 +1522,7 @@ impl App {
                 owner: account.key.clone(),
                 id: i.to_string(),
                 name: (*name).into(),
-                address: format!("{from}@example.org"),
+                address: (*from).into(),
                 subject: (*subject).into(),
                 time: now - i as i64 * 37 * 60_000,
                 spam: i == 2,
@@ -1305,6 +1609,16 @@ impl App {
     }
 }
 
+/// Why trashing a whole domain deserves a warning: unrelated people share it, or it is the
+/// user's own.
+fn caution(accounts: &[Account], name: &str) -> Option<&'static str> {
+    if domain::is_shared(name) {
+        Some("shared")
+    } else {
+        accounts.iter().any(|a| domain::of(&a.email) == name).then_some("own")
+    }
+}
+
 /// The saved window size. Same shape as in the original app.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -1317,32 +1631,37 @@ pub struct Placement {
 const SAMPLE: [(&str, &str, &str, &str); 6] = [
     (
         "Mira Chen",
-        "mira",
+        "mira@example.com",
         "Saturday by the water",
         "The boathouse opens at nine. I booked two kayaks for 10:30. Meet by the green gate?",
     ),
     (
         "Field Notes",
-        "hello",
+        "hello@example.net",
         "The coastal edition",
         "Our December issue follows a walking route along the coast, from the old lighthouse to the salt marshes.",
     ),
     (
         "Outlet Offers",
-        "deals",
+        "deals@outlet.example",
         "Last chance for 25% off",
-        "Try Always trash sender to clear both messages from this address.",
+        "Try Always trash domain to clear both messages from this shop.",
     ),
     (
         "Rowan Bell",
-        "rowan",
+        "rowan@example.edu",
         "A few ideas for the studio",
         "I’d like to move the worktable closer to the window. We should have enough space for a second chair.",
     ),
-    ("Outlet Offers", "deals", "Weekend prices are here", "This is an older message from the same sender."),
+    (
+        "Outlet Offers",
+        "weekend@news.outlet.example",
+        "Weekend prices are here",
+        "This is an older message from the same domain, but another address.",
+    ),
     (
         "City Library",
-        "loans",
+        "loans@library.example",
         "Your reservation is ready",
         "Your book is available for pickup at the main desk until Friday.",
     ),
@@ -1421,6 +1740,50 @@ mod tests {
         assert!(page.app.state.lock().wanted.is_none());
     }
 
+    #[tokio::test]
+    async fn clicked_notification_opens_its_message_despite_a_search() {
+        let mut page = Page::new();
+        page.sample().await;
+        page.send(json!({"cmd": "ready"})).await;
+        let key = page.app.state.lock().rows[2].key();
+        page.send(json!({"cmd": "search", "text": "Rowan"})).await;
+        page.until(|m| m["rows"].as_array().is_some_and(|r| r.len() == 1 && r[0]["name"] == "Rowan Bell"))
+            .await;
+        page.app.open_mail(key.clone());
+        page.until(|m| m["type"] == "search" && m["text"] == "").await;
+        page.until(|m| m["type"] == "rows" && m["rows"].as_array().unwrap().len() == 6).await;
+        assert_eq!(page.app.state.lock().current, Some(key));
+    }
+
+    #[tokio::test]
+    async fn cleanup_ends_the_undo_offer_for_mail_it_moves() {
+        let mut page = Page::new();
+        page.sample().await;
+        let (offer, other) = {
+            let s = page.app.state.lock();
+            (s.rows[2].clone(), s.rows[0].clone())
+        };
+        for m in [&offer, &other] {
+            page.send(json!({"cmd": "trash", "owner": m.owner, "id": m.id})).await;
+            page.until(|p| p["type"] == "undo" && p["subject"] == *m.subject).await;
+        }
+        let domain = domain::of(&offer.address);
+        page.send(json!({"cmd": "clean", "domains": [domain], "owner": "", "days": 0, "always": false}))
+            .await;
+        page.until(|p| p["text"].as_str().is_some_and(|t| t.starts_with("Moved "))).await;
+        {
+            let s = page.app.state.lock();
+            let left: Vec<_> = s.undoable.iter().map(|u| u.mail.key()).collect();
+            assert_eq!(left, [other.key()], "unrelated deletions can still be taken back");
+        }
+        page.send(json!({"cmd": "undo"})).await;
+        page.until(|p| p["text"] == "Message restored").await;
+        page.until(|p| p["type"] == "rows").await;
+        let s = page.app.state.lock();
+        assert!(s.rows.iter().any(|m| m.key() == other.key()));
+        assert!(s.rows.iter().all(|m| domain::of(&m.address) != domain));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn trash_updates_the_list_at_once() {
         let mut page = Page::new();
@@ -1492,11 +1855,92 @@ mod tests {
         page.sample().await;
         page.send(json!({"cmd": "select", "owner": "demo", "id": "4"})).await;
         page.until(|m| m["document"].is_u64()).await;
-        page.send(json!({"cmd": "addRule", "all": true})).await;
+        page.send(
+            json!({"cmd": "clean", "domains": ["outlet.example"], "owner": "", "days": 0, "always": true}),
+        )
+        .await;
         page.until(|m| m["type"] == "rows" && m["rows"].as_array().unwrap().len() == 4).await;
         let settings = page.until(|m| m["rules"][0]["count"] == 2).await;
         assert_eq!(settings["rules"][0]["account"], "you@example.com");
         assert_eq!(page.app.db.latest(9).unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn domains_are_counted_and_trashed_once() {
+        let mut page = Page::new();
+        page.sample().await;
+        let db = &page.app.db;
+        let old = chrono::Utc::now().timestamp_millis() - 100 * 86_400_000;
+        for i in 10..250 {
+            let mail = Mail {
+                owner: "demo".into(),
+                id: i.to_string(),
+                address: format!("n{}@mail.outlet.example", i % 5),
+                time: old,
+                ..Default::default()
+            };
+            db.save(&mail).unwrap();
+        }
+        while page.app.pending.load(SeqCst) > 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+        let all = page.app.domains("", 0).unwrap();
+        let first = &all["domains"][0];
+        assert_eq!((&first["domain"], &first["count"]), (&json!("outlet.example"), &json!(242)));
+        assert_eq!((&first["senders"], &first["moving"]), (&json!(7), &json!(0)));
+        assert_eq!(all["domains"][1]["caution"], "own", "the sample account is at example.com");
+        let aged = page.app.domains("demo", 30).unwrap();
+        assert_eq!(aged["domains"].as_array().unwrap().len(), 1);
+        assert_eq!(aged["domains"][0]["count"], 240);
+
+        let clean = |days: u32| json!({"cmd": "clean", "domains": ["outlet.example"], "owner": "", "days": days, "always": false});
+        page.send(clean(30)).await;
+        page.until(|m| m["text"] == "Moved 240 messages to trash").await;
+        assert_eq!(page.app.db.latest(999).unwrap().len(), 6);
+        page.send(clean(0)).await;
+        page.until(|m| m["text"] == "Moved 2 messages to trash").await;
+        assert_eq!(page.app.db.latest(999).unwrap().len(), 4);
+        assert!(page.app.db.rules().is_empty() && page.app.state.lock().purges.is_empty());
+        assert_eq!(page.app.pending.load(SeqCst), 0);
+        for bad in ["", "example", "a@example.org", "news.example.org"] {
+            let result = page.app.clean(&[bad.into()], "", 0, false);
+            assert_eq!(result.is_err(), bad != "example", "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_cleanup_brings_the_mail_back() {
+        let mut page = Page::new();
+        let account = Account { key: "o".into(), email: "o@example.org".into(), ..Default::default() };
+        page.app.db.put("accounts", "o", &account).unwrap();
+        let mail = Mail {
+            owner: "o".into(),
+            id: "1".into(),
+            address: "x@shop.example".into(),
+            ..Default::default()
+        };
+        page.app.db.save(&mail).unwrap();
+        page.app.clean(&["shop.example".into()], "", 0, false).unwrap();
+        page.until(|m| m["rows"].as_array().is_some_and(Vec::is_empty)).await;
+        page.until(|m| m["text"].as_str().is_some_and(|t| t.starts_with("Moved 0 messages to trash • o@")))
+            .await;
+        page.until(|m| m["rows"].as_array().is_some_and(|r| r.len() == 1)).await;
+        assert_eq!(page.app.domains("", 0).unwrap()["complete"], false);
+    }
+
+    #[tokio::test]
+    async fn exact_rules_become_domain_rules_only_on_request() {
+        let page = Page::new();
+        let db = &page.app.db;
+        let old = |address: &str, count| Rule { count, ..Rule::new(address, "*") };
+        for rule in [old("a@shop.example", 2), old("b@news.shop.example", 3), old("c@gmail.com", 1)] {
+            db.put("rules", &rule.key(), &rule).unwrap();
+        }
+        page.app.widen_rules(&["*|a@shop.example".into(), "*|b@news.shop.example".into()]).unwrap();
+        assert_eq!(db.rules(), [old("c@gmail.com", 1), old("shop.example", 5)]);
+        // A new age limit replaces the old one and keeps the count.
+        page.app.clean(&["shop.example".into()], "", 90, true).unwrap();
+        assert_eq!(db.rules()[1], Rule { days: 90, ..old("shop.example", 5) });
     }
 
     #[tokio::test]

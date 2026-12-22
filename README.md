@@ -1,6 +1,6 @@
 # swiftbox
 
-A simple and lightweight mailbox for Windows. It shows the inbox and spam of your Outlook, Gmail and Purelymail accounts in one list, and can move mail from unwanted senders to trash. It reads mail only: there is no compose, reply or send.
+A simple and lightweight mailbox for Windows. It shows the inbox and spam of your Outlook, Gmail and Purelymail accounts in one list, and can move mail from unwanted domains to trash. It reads mail only: there is no compose, reply or send.
 
 One small exe, written in Rust. The interface runs in the WebView2 Runtime that comes with Windows 11 and current Windows 10. This is the Rust port of the C# app Inbox (Letterbox).
 
@@ -47,7 +47,11 @@ Registrations are saved for your Windows user and reused. Replace them under **S
 - **Search** (**Ctrl+F**) finds downloaded mail whose sender or subject contains every word you type. **Load older mail** searches further back.
 - Reading and deleting show at once and are confirmed by the server afterwards. If the server refuses, the message returns to its earlier state. Closing carries out pending changes first, including deletions you could still undo. Closing again exits immediately.
 - After a check, unread messages among the latest 100 are cached so they open quickly. This leaves them unread on the server.
-- **Always trash sender** applies to existing and future inbox and spam messages from that exact address, in all accounts or only the current one. Aliases, dots, plus tags and the case before the @ all count as different. A From address can be forged. Manage the rules under **⋯ → Automatic cleanup**, and remove a rule there before restoring its mail.
+- **⋯ → Clean up inbox** counts all inbox and spam mail on the server by sender domain. Select domains to move all their mail to trash at once, optionally only mail older than a number of days. The first count of a large mailbox takes a while. **Also trash future mail** adds a rule for each selected domain.
+- **Always trash domain** applies to existing and future inbox and spam messages from every address at the sender's domain and its subdomains, in all accounts or only the current one, optionally once they are older than a number of days. A From address can be forged. Manage the rules under **⋯ → Automatic cleanup**, and remove a rule there before restoring its mail.
+- swiftbox warns before it trashes a domain that many people share, such as gmail.com, or your own domain.
+- Rules from earlier versions match one exact address and stay that way until you choose **Switch to domains** under Automatic cleanup.
+- **Unsubscribe** appears for mailing lists that offer it, but not in spam. After you confirm, swiftbox sends the sender's server a single request without cookies, or opens the sender's page in your browser if the list needs one. The sender learns that your address is in use. Lists that only accept an email have no button.
 - **Images** stay blocked until you choose **Load images** for the open message. Remote images can tell the sender that you opened it. Embedded images are limited to about 900 KB combined.
 - **Links** show their full address and ask before opening your browser. Only https links open.
 - The **paperclip** lists attachments and saves them. Files that could run commands ask first. That is not a malware scan.
@@ -91,6 +95,8 @@ To build in OAuth registrations, put the Microsoft application ID in `microsoft.
 | `src/web.rs`, `src/imap.rs` | Microsoft Graph and Gmail, IMAP |
 | `src/oauth.rs` | Browser sign-in and app registrations |
 | `src/notify.rs` | Windows notifications |
+| `src/domain.rs` | Sender domains and shared mail services |
+| `src/unsubscribe.rs` | Leaving mailing lists |
 | `src/store.rs` | SQLite cache and the import |
 | `src/reader.rs` | Message sanitizing |
 | `src/platform.rs` | Windows encryption, startup, single instance and named pipe |
