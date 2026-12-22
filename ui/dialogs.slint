@@ -1,0 +1,313 @@
+import { Theme, Icons } from "theme.slint";
+import { Label, Muted, Selectable, Button, Check, Link, Line, Card, TextField, WarningBox, ErrorText, Ui } from "widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct Paragraph {
+    text: string,
+    // 0 normal, 1 strong, 2 muted, 3 warning
+    tone: int,
+}
+
+// A question or a notice. It can appear on top of a form.
+export global AskData {
+    in-out property <bool> open;
+    in-out property <string> title;
+    in-out property <[Paragraph]> text;
+    // empty for a notice
+    in-out property <string> ok;
+    callback answer(bool);
+}
+
+export enum Form { none, imap, microsoft, google, block, browser }
+
+export global FormData {
+    in-out property <Form> open;
+    in-out property <bool> busy;
+    in-out property <string> error;
+    in-out property <string> progress;
+
+    // IMAP
+    in-out property <bool> gmail;
+    in-out property <string> email;
+    in-out property <string> password;
+    in-out property <bool> has-global-rule;
+
+    // app registrations
+    in-out property <bool> then-sign-in;
+    in-out property <bool> personal: true;
+    in-out property <string> client;
+    in-out property <string> picked;
+
+    // always trash a domain
+    in-out property <string> domain;
+    in-out property <string> loaded;
+    in-out property <[string]> cautions;
+    in-out property <string> age;
+    in-out property <bool> demo;
+    in-out property <bool> everywhere;
+    in-out property <string> accounts;
+    in-out property <string> account;
+
+    callback submit();
+    callback cancel();
+    callback pick();
+    callback browse(string);
+}
+
+component Modal inherits Rectangle {
+    in property <string> title;
+    in property <string> ok;
+    in property <string> cancel: ok == "" ? "Close" : "Cancel";
+    in property <bool> busy;
+    in property <string> error;
+    in property <string> progress;
+    in property <length> box-width: 480px;
+    callback confirmed();
+    callback dismiss();
+    public function focus-ok() { if (root.ok != "") { yes.focus(); } else { no.focus(); } }
+
+    background: Theme.dark ? #000000a0 : #0b0e1566;
+    // swallows clicks on the page behind
+    TouchArea { }
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            // a shortcut must not reach the page behind
+            accept
+        }
+        Card {
+            width: min(root.box-width, root.width - 48px);
+            // with the border
+            height: min(frame.preferred-height + 2px, root.height - 48px);
+            background: Theme.raised;
+            accessible-role: groupbox;
+            accessible-label: root.title;
+            frame := VerticalLayout {
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    padding: 20px;
+                    padding-bottom: 10px;
+                    Label { text: root.title; font-size: 18px; font-weight: 600; wrap: word-wrap; }
+                }
+                scroll := ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    preferred-height: content.preferred-height;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: content.preferred-height;
+                    property <int> seq: Ui.reveal-seq;
+                    changed seq => {
+                        if (Ui.reveal-y < self.absolute-position.y) {
+                            self.content-y = min(0px, self.content-y + self.absolute-position.y - Ui.reveal-y + 8px);
+                        } else if (Ui.reveal-y + Ui.reveal-height > self.absolute-position.y + self.visible-height
+                            && Ui.reveal-y < no.absolute-position.y - 20px) {
+                            self.content-y -= Ui.reveal-y + Ui.reveal-height - self.absolute-position.y - self.visible-height + 8px;
+                        }
+                    }
+                    content := VerticalLayout {
+                        width: scroll.visible-width;
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-bottom: 18px;
+                        spacing: 12px;
+                        @children
+                        if root.progress != "": Muted { text: root.progress; }
+                        if root.error != "": ErrorText { text: root.error; }
+                    }
+                }
+                Line { }
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    padding: 14px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 8px;
+                    alignment: end;
+                    no := Button {
+                        in-modal: true;
+                        text: root.cancel;
+                        clicked => { root.dismiss(); }
+                    }
+                    if root.ok != "": Button {
+                        in-modal: true;
+                        primary: true;
+                        text: root.ok;
+                        enabled: !root.busy;
+                        clicked => { root.confirmed(); }
+                    }
+                }
+            }
+        }
+    }
+    yes := FocusScope {
+        // Enter accepts when no button or field has the focus
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return && !root.busy) { root.confirmed(); return accept; }
+            if (event.text == Key.Escape) { root.dismiss(); return accept; }
+            reject
+        }
+    }
+}
+
+export component AskDialog inherits Modal {
+    title: AskData.title;
+    ok: AskData.ok;
+    confirmed => { AskData.answer(true); }
+    dismiss => { AskData.answer(false); }
+    for paragraph in AskData.text: VerticalLayout {
+        if paragraph.tone == 3: WarningBox { text: paragraph.text; }
+        if paragraph.tone != 3: Selectable {
+            text: paragraph.text;
+            font-size: paragraph.tone == 2 ? 12px : 14px;
+            font-weight: paragraph.tone == 1 ? 600 : 400;
+            color: paragraph.tone == 2 ? Theme.muted : Theme.text;
+        }
+    }
+    init => { self.focus-ok(); }
+}
+
+component Note inherits Label {
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+component WebLink inherits Link {
+    in property <string> url;
+    in-modal: true;
+    clicked => { FormData.browse(root.url); }
+}
+
+component FormModal inherits Modal {
+    busy: FormData.busy;
+    error: FormData.error;
+    progress: FormData.progress;
+    confirmed => { if (!FormData.busy) { FormData.submit(); } }
+    dismiss => { FormData.cancel(); }
+}
+
+component ImapDialog inherits FormModal {
+    title: FormData.gmail ? "Gmail via IMAP" : "Purelymail via IMAP";
+    ok: "Connect";
+    Muted { text: (FormData.gmail ? "imap.gmail.com" : "imap.purelymail.com") + "  ·  993  ·  SSL/TLS"; }
+    address := TextField {
+        label: "Full email address";
+        placeholder: FormData.gmail ? "you@gmail.com" : "you@yourdomain.com";
+        enabled: !FormData.busy;
+        text <=> FormData.email;
+        accepted => { FormData.submit(); }
+    }
+    TextField {
+        label: FormData.gmail ? "Google app password" : "Mailbox or app password";
+        input-type: password;
+        enabled: !FormData.busy;
+        text <=> FormData.password;
+        accepted => { FormData.submit(); }
+    }
+    if FormData.gmail: Note {
+        text: "Enable 2-Step Verification and generate an app password for SwiftBox. Your regular Google password won’t work. If app passwords are unavailable, choose Google OAuth instead.";
+    }
+    if FormData.gmail: WebLink { text: "Create a Google app password"; url: "https://myaccount.google.com/apppasswords"; }
+    Note { text: "SwiftBox checks the connection before saving your credentials with Windows user protection."; }
+    if FormData.has-global-rule: WarningBox {
+        text: "Your all-account rules will move matching existing and future messages to trash.";
+    }
+    init => { address.focus(); }
+}
+
+component MicrosoftDialog inherits FormModal {
+    title: "Set up Microsoft once";
+    ok: FormData.then-sign-in ? "Save and sign in" : "Save";
+    box-width: 540px;
+    Note { text: "This copy of SwiftBox needs one desktop app registration for this provider. You can reuse it for every account."; }
+    Note { text: "1. Choose the supported account type from your SwiftBox registration. For Outlook.com, Hotmail or Live, use personal accounts."; }
+    Check {
+        in-modal: true;
+        text: "Personal Microsoft accounts only";
+        checked: FormData.personal;
+        toggled(on) => { FormData.personal = on; }
+    }
+    Muted { text: "Uncheck for registrations supporting both work or school and personal accounts."; wrap: word-wrap; }
+    WebLink {
+        text: "Open Microsoft app registrations";
+        url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade";
+    }
+    Note { text: "2. In Authentication, add Mobile and desktop applications with this redirect URI."; }
+    Selectable { text: "http://localhost"; font-weight: 600; }
+    Note { text: "3. Add Microsoft Graph delegated permissions Mail.ReadWrite and User.Read. Copy the Application (client) ID from Overview."; }
+    client := TextField {
+        label: "Application (client) ID";
+        placeholder: "Paste the ID here";
+        text <=> FormData.client;
+        accepted => { FormData.submit(); }
+    }
+    init => { self.focus-ok(); }
+}
+
+component GoogleDialog inherits FormModal {
+    title: "Set up Google once";
+    ok: FormData.then-sign-in ? "Save and sign in" : "Save";
+    box-width: 540px;
+    Note { text: "This copy of SwiftBox needs one desktop app registration for this provider. You can reuse it for every account."; }
+    Note { text: "1. Select or create a Google Cloud project and enable the Gmail API."; }
+    WebLink { text: "Open Gmail API"; url: "https://console.cloud.google.com/apis/library/gmail.googleapis.com"; }
+    Note { text: "2. Configure Google Auth Platform. For personal testing choose External, add your Gmail addresses as test users and add the gmail.modify scope under Data Access."; }
+    WebLink { text: "Open Google Auth Platform"; url: "https://console.cloud.google.com/auth/overview"; }
+    Note { text: "3. Create a Desktop app client and download its JSON file. SwiftBox only reads the client ID and desktop secret."; }
+    WebLink { text: "Create Google OAuth client"; url: "https://console.cloud.google.com/auth/clients/create"; }
+    HorizontalLayout {
+        alignment: start;
+        Button { in-modal: true; text: "Choose downloaded JSON…"; clicked => { FormData.pick(); } }
+    }
+    if FormData.picked != "": Label { text: FormData.picked; font-weight: 600; wrap: word-wrap; }
+    Note { text: "Google includes sending access with the permission required for trash. SwiftBox has no send action."; }
+    init => { self.focus-ok(); }
+}
+
+component BlockDialog inherits FormModal {
+    title: "Always trash this domain?";
+    ok: "Always trash";
+    Selectable { text: FormData.domain; font-size: 16px; font-weight: 600; }
+    Note { text: "Move existing and future messages from every address at this domain and its subdomains, in Inbox and Spam, to trash. A sender address can be forged."; }
+    if FormData.loaded != "": Muted { text: FormData.loaded; }
+    for caution in FormData.cautions: WarningBox { text: caution; }
+    TextField {
+        label: "Only mail older than this many days";
+        placeholder: "Any age";
+        text <=> FormData.age;
+        accepted => { FormData.submit(); }
+    }
+    if FormData.demo: Note { text: "Sample mailbox only"; }
+    if !FormData.demo: Check {
+        in-modal: true;
+        text: "All connected accounts, including future accounts";
+        checked: FormData.everywhere;
+        toggled(on) => { FormData.everywhere = on; }
+    }
+    if !FormData.demo: Muted {
+        text: FormData.everywhere ? FormData.accounts : "Only " + FormData.account;
+        wrap: word-wrap;
+    }
+    init => { self.focus-ok(); }
+}
+
+component BrowserDialog inherits FormModal {
+    title: "Finish signing in in your browser";
+    cancel: "Cancel sign-in";
+    Label { text: "SwiftBox continues as soon as your browser is done."; wrap: word-wrap; }
+    init => { self.focus-ok(); }
+}
+
+export component Dialogs inherits Rectangle {
+    if FormData.open == Form.imap: ImapDialog { }
+    if FormData.open == Form.microsoft: MicrosoftDialog { }
+    if FormData.open == Form.google: GoogleDialog { }
+    if FormData.open == Form.block: BlockDialog { }
+    if FormData.open == Form.browser: BrowserDialog { }
+    if AskData.open: AskDialog { }
+}

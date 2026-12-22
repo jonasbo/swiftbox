@@ -1,0 +1,183 @@
+import { Theme, Icons } from "theme.slint";
+import { Label, Muted, Button, Chip, Line, Card, Empty, Field, TextField, SearchField, Check, Ui } from "widgets.slint";
+import { ListView, ComboBox } from "std-widgets.slint";
+
+export struct DomainRow {
+    name: string,
+    senders: string,
+    count: string,
+    // why it deserves a second thought, or nothing
+    caution: string,
+    chosen: bool,
+    // false while its mail is moving to trash
+    enabled: bool,
+}
+
+export global CleanData {
+    in-out property <string> filter;
+    in-out property <[string]> accounts;
+    in-out property <int> account;
+    in-out property <string> age;
+    in-out property <string> age-error;
+    in-out property <string> summary;
+    in-out property <string> progress;
+    in-out property <string> empty-text;
+    in-out property <[DomainRow]> rows;
+    in-out property <bool> all;
+    in-out property <bool> can-choose-all;
+    in-out property <bool> always;
+    in-out property <string> action: "Trash selected";
+    in-out property <bool> can-trash;
+    callback filter-edited();
+    callback scope-edited();
+    callback toggle(int, bool);
+    callback toggle-all(bool);
+    callback trash();
+}
+
+component Domain inherits Rectangle {
+    in property <DomainRow> entry;
+    callback toggle(bool);
+    height: 58px;
+    background: entry.chosen ? Theme.accent-soft : touch.has-hover ? Theme.row-hover : transparent;
+    touch := TouchArea {
+        enabled: root.entry.enabled && !Ui.modal;
+        clicked => { root.toggle(!root.entry.chosen); }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Check {
+                label: root.entry.name;
+                enabled: root.entry.enabled;
+                checked: root.entry.chosen;
+                toggled(on) => { root.toggle(on); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: root.entry.name; font-weight: 600; overflow: elide; }
+                if root.entry.caution != "": VerticalLayout {
+                    alignment: center;
+                    Chip { text: root.entry.caution; warning: true; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Muted { text: root.entry.senders; overflow: elide; min-width: 0px; }
+        }
+        Label { text: root.entry.count; color: Theme.muted; font-size: 13px; }
+    }
+}
+
+export component CleanScreen inherits VerticalLayout {
+    padding: 20px;
+    spacing: 16px;
+    Card {
+        vertical-stretch: 0;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 16px;
+                Field {
+                    label: "Find";
+                    horizontal-stretch: 2;
+                    SearchField {
+                        label: "Find a domain or address";
+                        enabled: !Ui.modal;
+                        text <=> CleanData.filter;
+                        edited => { CleanData.filter-edited(); }
+                    }
+                }
+                Field {
+                    label: "Account";
+                    horizontal-stretch: 1;
+                    ComboBox {
+                        accessible-label: "Account";
+                        enabled: !Ui.modal;
+                        model: CleanData.accounts;
+                        current-index <=> CleanData.account;
+                        selected => { CleanData.scope-edited(); }
+                    }
+                }
+                TextField {
+                    label: "Older than, in days";
+                    placeholder: "Any age";
+                    enabled: !Ui.modal;
+                    horizontal-stretch: 0;
+                    text <=> CleanData.age;
+                    edited => { CleanData.scope-edited(); }
+                }
+            }
+            if CleanData.age-error != "": Muted { text: CleanData.age-error; color: Theme.neg; }
+        }
+    }
+    Card {
+        vertical-stretch: 1;
+        title: "Senders by domain";
+        note: CleanData.summary;
+        VerticalLayout {
+            Rectangle {
+                vertical-stretch: 1;
+                ListView {
+                    accessible-label: "Domains";
+                    for row[i] in CleanData.rows: VerticalLayout {
+                        Domain {
+                            entry: row;
+                            toggle(on) => { CleanData.toggle(i, on); }
+                        }
+                        Line { }
+                    }
+                }
+                if CleanData.rows.length == 0: Empty { icon: Icons.broom; text: CleanData.empty-text; }
+            }
+            Line { }
+            if CleanData.progress != "": HorizontalLayout {
+                padding: 10px;
+                padding-left: 16px;
+                padding-bottom: 0px;
+                Muted { text: CleanData.progress; wrap: word-wrap; }
+            }
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 20px;
+                Check {
+                    text: "Select all";
+                    horizontal-stretch: 0;
+                    enabled: CleanData.can-choose-all;
+                    checked: CleanData.all;
+                    toggled(on) => { CleanData.toggle-all(on); }
+                }
+                Check {
+                    text: "Also trash future mail from these domains";
+                    horizontal-stretch: 0;
+                    checked: CleanData.always;
+                    toggled(on) => { CleanData.always = on; }
+                }
+                Rectangle { horizontal-stretch: 100; }
+                Button {
+                    primary: true;
+                    horizontal-stretch: 0;
+                    text: CleanData.action;
+                    icon: Icons.trash;
+                    enabled: CleanData.can-trash;
+                    clicked => { CleanData.trash(); }
+                }
+            }
+        }
+    }
+    Muted {
+        vertical-stretch: 0;
+        text: "“Select all” leaves out your own domain and mail services that many people share. Trashed messages can be restored in your mail service until it empties its trash.";
+        wrap: word-wrap;
+    }
+}

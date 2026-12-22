@@ -68,6 +68,15 @@ fn sanitize(html: &str, images: Option<&HashMap<String, String>>) -> String {
     clean.clean(html).to_string()
 }
 
+/// The text of a rendered page, for systems without a web view.
+#[cfg(not(windows))]
+pub fn plain(html: &str) -> String {
+    let mut clean = Builder::empty();
+    clean.clean_content_tags(["style"].into());
+    let text = clean.clean(html).to_string();
+    html_escape::decode_html_entities(&text).trim().into()
+}
+
 /// Whether the message shows the embedded file with this content ID.
 pub fn uses_cid(preview: &Preview, cid: &str) -> bool {
     !cid.is_empty() && preview.text.to_lowercase().contains(&format!("cid:{}", cid.to_lowercase()))

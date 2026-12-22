@@ -1,0 +1,546 @@
+import { Theme, Icons } from "theme.slint";
+import { Label, Muted, Selectable, Icon, IconButton, Button, Chip, Avatar, Line, Card, Empty, Pressable, SearchField, Ui } from "widgets.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct MailRow {
+    name: string,
+    initials: string,
+    subject: string,
+    date: string,
+    account: string,
+    unread: bool,
+    spam: bool,
+}
+
+export global MailData {
+    in-out property <bool> has-accounts;
+    in-out property <[MailRow]> rows;
+    in-out property <int> current: -1;
+    // raised when the current row must be scrolled into view
+    in-out property <int> show-current;
+    in-out property <int> unread;
+    in-out property <bool> more;
+    in-out property <bool> marking;
+    in-out property <bool> searching;
+    in-out property <string> search;
+    in-out property <string> undo-text;
+    in-out property <color> unread-light: #1f6fd1;
+    in-out property <color> unread-dark: #4d9bf0;
+    out property <color> unread-color: Theme.dark ? unread-dark : unread-light;
+    in-out property <length> list-width: 360px;
+
+    callback select(int);
+    callback trash(int);
+    callback undo();
+    callback search-edited();
+    callback load-more();
+    callback read-all();
+    callback resized();
+    callback sample();
+}
+
+// The open message.
+export global ReaderData {
+    in-out property <bool> open;
+    in-out property <string> subject;
+    in-out property <string> name;
+    in-out property <string> address;
+    in-out property <string> initials;
+    in-out property <string> details;
+    in-out property <bool> spam;
+    in-out property <bool> can-block;
+    in-out property <bool> can-unsubscribe;
+    in-out property <bool> unsubscribing;
+    in-out property <bool> unsubscribed;
+    in-out property <bool> images;
+    in-out property <bool> partial;
+    in-out property <bool> loading-images;
+    in-out property <bool> loading-text;
+    in-out property <[string]> files;
+    // instead of the message: that it is opening, or why it cannot be shown
+    in-out property <string> note;
+    // the message as plain text, where there is no web view
+    in-out property <string> plain;
+
+    // where the web view goes
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> width;
+    in-out property <length> height;
+    callback moved();
+
+    callback trash();
+    callback block();
+    callback unsubscribe();
+    callback load-images();
+    callback load-text();
+    callback save-file(int);
+}
+
+export global ConnectData {
+    // 0 Microsoft, 1 Gmail, 2 Purelymail, 3 Google with OAuth
+    callback connect(int);
+    callback setup(bool);
+}
+
+component Row inherits Pressable {
+    in property <MailRow> mail;
+    in property <bool> chosen;
+    callback trash();
+    label: (mail.unread ? "Unread, " : "") + mail.name + ", " + mail.subject + ", " + mail.date + (mail.spam ? ", spam" : "");
+    accessible-role: list-item;
+    accessible-item-selected: chosen;
+    height: 78px;
+    background: chosen ? Theme.accent-soft : self.hover || bin.hover ? Theme.row-hover : transparent;
+    Rectangle {
+        x: 0;
+        width: 3px;
+        background: root.chosen ? Theme.accent : transparent;
+    }
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Avatar {
+                initials: root.mail.initials;
+                strong: root.mail.unread;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            alignment: center;
+            HorizontalLayout {
+                spacing: 10px;
+                Label {
+                    text: root.mail.name;
+                    font-weight: root.mail.unread ? 600 : 400;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                Muted {
+                    text: root.mail.date;
+                    opacity: root.hover || bin.hover ? 0 : 1;
+                }
+            }
+            Label {
+                text: root.mail.subject;
+                font-size: 13px;
+                font-weight: root.mail.unread ? 600 : 400;
+                color: root.mail.unread ? MailData.unread-color : Theme.text;
+                overflow: elide;
+                min-width: 0px;
+            }
+            HorizontalLayout {
+                height: 18px;
+                spacing: 8px;
+                Muted {
+                    text: root.mail.account;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                if root.mail.spam: Chip { text: "Spam"; warning: true; }
+            }
+        }
+    }
+    bin := IconButton {
+        x: parent.width - self.width - 8px;
+        y: 5px;
+        icon: Icons.trash;
+        label: "Move to trash: " + root.mail.subject;
+        opacity: root.hover || self.hover || self.focused ? 1 : 0;
+        clicked => { root.trash(); }
+    }
+}
+
+component MailList inherits Card {
+    public function focus-search() { search.focus(); search.select-all(); }
+    public function focus-list() { keys.focus(); }
+
+    function go(index: int) {
+        if (MailData.rows.length > 0) {
+            MailData.select(max(0, min(MailData.rows.length - 1, index)));
+        }
+    }
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 10px;
+            search := SearchField {
+                label: "Search sender or subject";
+                text <=> MailData.search;
+                enabled: !Ui.modal;
+                edited => { MailData.search-edited(); }
+                left => { keys.focus(); }
+                accepted => {
+                    keys.focus();
+                    if (MailData.current < 0) { root.go(0); }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 8px;
+            padding-bottom: 6px;
+            height: 30px;
+            spacing: 8px;
+            Muted {
+                text: MailData.unread > 0 ? MailData.unread + " unread" : MailData.rows.length > 0 ? "All read" : "";
+                font-weight: 600;
+                horizontal-stretch: 1;
+            }
+            if MailData.unread > 0: Button {
+                flat: true;
+                pad: 8px;
+                height: 24px;
+                text: "Mark all as read";
+                text-color: Theme.accent;
+                enabled: !MailData.marking;
+                clicked => { MailData.read-all(); }
+            }
+        }
+        Line { }
+        keys := FocusScope {
+            vertical-stretch: 1;
+            enabled: !Ui.modal;
+            key-pressed(event) => {
+                if (event.modifiers.control || event.modifiers.alt) { return reject; }
+                if (event.text == Key.DownArrow) { root.go(MailData.current + 1); return accept; }
+                if (event.text == Key.UpArrow) { root.go(MailData.current - 1); return accept; }
+                if (event.text == Key.PageDown) { root.go(MailData.current + floor(list.visible-height / 78px)); return accept; }
+                if (event.text == Key.PageUp) { root.go(MailData.current - floor(list.visible-height / 78px)); return accept; }
+                if (event.text == Key.Home) { root.go(0); return accept; }
+                if (event.text == Key.End) { root.go(MailData.rows.length - 1); return accept; }
+                if (event.text == Key.Delete && MailData.current >= 0) { MailData.trash(MailData.current); return accept; }
+                reject
+            }
+            list := ListView {
+                accessible-label: "Messages";
+                property <int> seq: MailData.show-current;
+                changed seq => { self.ensure-row-visible(MailData.current, ScrollBehavior.instant); }
+                for row[i] in MailData.rows: VerticalLayout {
+                    Row {
+                        mail: row;
+                        chosen: i == MailData.current;
+                        clicked => {
+                            keys.focus();
+                            MailData.select(i);
+                        }
+                        trash => { MailData.trash(i); }
+                    }
+                    Line { }
+                }
+            }
+            if MailData.rows.length == 0: Empty {
+                icon: MailData.searching ? Icons.search : Icons.mail;
+                title: MailData.searching ? "No matches" : "No messages yet";
+                text: !MailData.searching ? "New messages will appear here."
+                    : MailData.more ? "Load older mail to search further back."
+                    : "No sender or subject contains these words.";
+            }
+        }
+        if MailData.undo-text != "": Rectangle {
+            background: Theme.accent-soft;
+            border-bottom-left-radius: MailData.more ? 0px : 9px;
+            border-bottom-right-radius: self.border-bottom-left-radius;
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 16px;
+                spacing: 10px;
+                Label {
+                    text: MailData.undo-text;
+                    font-size: 13px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                Button {
+                    text: "Undo";
+                    clicked => { MailData.undo(); }
+                }
+            }
+        }
+        if MailData.more: VerticalLayout {
+            Line { }
+            HorizontalLayout {
+                padding: 8px;
+                Button {
+                    flat: true;
+                    horizontal-stretch: 1;
+                    text: "Load older mail";
+                    clicked => { MailData.load-more(); }
+                }
+            }
+        }
+    }
+}
+
+component Message inherits VerticalLayout {
+    VerticalLayout {
+        padding: 18px;
+        padding-left: 20px;
+        padding-bottom: 14px;
+        spacing: 14px;
+        vertical-stretch: 0;
+        // two lines at most
+        Rectangle {
+            clip: true;
+            height: min(title.preferred-height, 56px);
+            title := Selectable {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                text: ReaderData.subject;
+                font-size: 20px;
+                font-weight: 600;
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Avatar { width: 40px; initials: ReaderData.initials; strong: true; }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label {
+                        text: ReaderData.name;
+                        font-weight: 600;
+                        overflow: elide;
+                        horizontal-stretch: 0;
+                        min-width: 60px;
+                    }
+                    Selectable {
+                        text: ReaderData.address;
+                        single-line: true;
+                        wrap: no-wrap;
+                        color: Theme.muted;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if ReaderData.spam: Chip { text: "Spam"; warning: true; }
+                    Muted {
+                        text: ReaderData.details;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                }
+            }
+        }
+        FlexboxLayout {
+            spacing: 8px;
+            Button {
+                text: "Delete";
+                icon: Icons.trash;
+                clicked => { ReaderData.trash(); }
+            }
+            Button {
+                text: "Always trash domain";
+                icon: Icons.block;
+                enabled: ReaderData.can-block;
+                clicked => { ReaderData.block(); }
+            }
+            if ReaderData.can-unsubscribe: Button {
+                text: ReaderData.unsubscribed ? "Unsubscribed" : "Unsubscribe";
+                icon: ReaderData.unsubscribed ? Icons.check : Icons.leave;
+                enabled: !ReaderData.unsubscribing && !ReaderData.unsubscribed;
+                clicked => { ReaderData.unsubscribe(); }
+            }
+            if ReaderData.images: Button {
+                text: ReaderData.loading-images ? "Loading…" : "Load images";
+                icon: Icons.image;
+                enabled: !ReaderData.loading-images;
+                clicked => { ReaderData.load-images(); }
+            }
+            if ReaderData.partial: Button {
+                text: ReaderData.loading-text ? "Loading…" : "Load full text";
+                icon: Icons.text;
+                enabled: !ReaderData.loading-text;
+                clicked => { ReaderData.load-text(); }
+            }
+        }
+        if ReaderData.files.length > 0: FlexboxLayout {
+            spacing: 8px;
+            for file[i] in ReaderData.files: Pressable {
+                label: "Save attachment " + file;
+                height: 28px;
+                border-radius: 6px;
+                background: self.hover ? Theme.line : Theme.chip;
+                clicked => { ReaderData.save-file(i); }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { width: 14px; commands: Icons.clip; stroke: Theme.muted; }
+                    }
+                    Label { text: file; font-size: 12px; }
+                }
+            }
+        }
+    }
+    Line { }
+    body := Rectangle {
+        vertical-stretch: 1;
+        min-height: 60px;
+        property <length> left: self.absolute-position.x;
+        property <length> top: self.absolute-position.y;
+        function publish() {
+            ReaderData.x = left;
+            ReaderData.y = top;
+            ReaderData.width = self.width;
+            ReaderData.height = self.height;
+            ReaderData.moved();
+        }
+        changed left => { publish(); }
+        changed top => { publish(); }
+        changed width => { publish(); }
+        changed height => { publish(); }
+        init => { publish(); }
+        if ReaderData.note != "": Label {
+            x: 24px;
+            width: parent.width - 48px;
+            text: ReaderData.note;
+            color: Theme.muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if ReaderData.plain != "": VerticalLayout {
+            padding: 20px;
+            Label { text: ReaderData.plain; vertical-alignment: TextVerticalAlignment.top; wrap: word-wrap; }
+        }
+    }
+}
+
+component Welcome inherits Card {
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: 320px;
+                padding: 24px;
+                spacing: 10px;
+                HorizontalLayout {
+                    alignment: center;
+                    Image { source: @image-url("../assets/logo.png"); width: 72px; height: 72px; }
+                }
+                Label {
+                    text: "Your mail in one place";
+                    font-size: 22px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Label {
+                    text: "Connect Outlook, Gmail or Purelymail to read your inbox and spam together.";
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 6px; }
+                Button { primary: true; text: "Sign in with Microsoft"; clicked => { ConnectData.connect(0); } }
+                Button { text: "Gmail via IMAP"; clicked => { ConnectData.connect(1); } }
+                Button { text: "Purelymail via IMAP"; clicked => { ConnectData.connect(2); } }
+                Button { text: "Sign in with Google (OAuth)"; clicked => { ConnectData.connect(3); } }
+                Button { flat: true; text: "Try sample mailbox"; text-color: Theme.accent; clicked => { MailData.sample(); } }
+            }
+        }
+    }
+}
+
+component Divider inherits TouchArea {
+    in property <length> list-width;
+    in property <length> most;
+    property <length> start;
+    width: 14px;
+    enabled: !Ui.modal;
+    mouse-cursor: ew-resize;
+    function set(width: length) { MailData.list-width = max(260px, min(root.most, width)); }
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) {
+            root.start = root.list-width;
+        } else if (event.kind == PointerEventKind.up) {
+            MailData.resized();
+        }
+    }
+    // the divider moves along, so only the distance to where it was pressed counts
+    moved => { root.set(root.list-width + self.mouse-x - self.pressed-x); }
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        accessible-role: slider;
+        accessible-label: "Resize message list";
+        accessible-value: root.list-width / 1px;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) { root.set(root.list-width - 20px); MailData.resized(); return accept; }
+            if (event.text == Key.RightArrow) { root.set(root.list-width + 20px); MailData.resized(); return accept; }
+            reject
+        }
+    }
+    Rectangle {
+        width: 3px;
+        height: 44px;
+        border-radius: 1.5px;
+        background: root.pressed || keys.has-focus ? Theme.accent : root.has-hover ? Theme.line-strong : transparent;
+    }
+}
+
+export component MailScreen inherits Rectangle {
+    public function focus-search() { list.focus-search(); }
+    public function focus-list() { list.focus-list(); }
+    property <length> most: max(260px, self.width - 40px - 14px - 400px);
+    property <length> list-width: max(260px, min(MailData.list-width, most));
+
+    // Placed by hand: the list follows the width of the screen, so it must not set it.
+    if !MailData.has-accounts: HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        padding: 20px;
+        Welcome { }
+    }
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        visible: MailData.has-accounts;
+        padding: 20px;
+        list := MailList {
+            width: root.list-width;
+            horizontal-stretch: 0;
+        }
+        Divider {
+            list-width: root.list-width;
+            most: root.most;
+        }
+        Card {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            if ReaderData.open: Message { }
+            if !ReaderData.open: Empty {
+                icon: MailData.rows.length > 0 ? Icons.mail : "";
+                title: MailData.rows.length > 0 ? "Select a message" : "";
+                text: MailData.rows.length > 0 ? "Choose a message from the list to read it here." : "";
+            }
+        }
+    }
+}

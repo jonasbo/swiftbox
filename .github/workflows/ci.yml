@@ -28,7 +28,7 @@ jobs:
         with:
           name: swiftbox
           path: target/release/swiftbox.exe
-      - run: pip install playwright==1.* pillow
+      - run: pip install playwright==1.* pillow pywinauto==0.6.*
       - name: Drive the real app
         run: python tests/windows/drive.py target/release/swiftbox.exe screenshots
       - run: dotnet tool install -g vpk --version 1.2.0

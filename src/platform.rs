@@ -7,25 +7,44 @@ pub use win::*;
 #[cfg(not(windows))]
 pub use dev::*;
 
+/// What Slint does not report about the window.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum WindowEvent {
+    Minimized,
+    /// The new size of its contents, in physical pixels.
+    Resized {
+        width: u32,
+        height: u32,
+        maximized: bool,
+    },
+}
+
 #[cfg(windows)]
 mod win {
+    use super::WindowEvent;
     use crate::error::{Error, Result};
     use raw_window_handle::{
-        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, Win32WindowHandle, WindowHandle,
+        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle,
+        WindowHandle,
     };
     use std::ptr::{null, null_mut};
     use windows_sys::{
         Win32::{
             Foundation::*,
-            Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
             Security::{
                 Authorization::ConvertSidToStringSidW, Cryptography::*, GetTokenInformation, TOKEN_QUERY,
                 TOKEN_USER, TokenUser,
             },
             System::{Registry::*, RemoteDesktop::ProcessIdToSessionId, Threading::*},
-            UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow},
+            UI::{
+                HiDpi::GetDpiForSystem,
+                Input::KeyboardAndMouse::{GetFocus, SetFocus},
+                Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+                WindowsAndMessaging::*,
+            },
         },
-        core::{BOOL, w},
+        core::w,
     };
 
     pub const SECURE: bool = true;
@@ -180,11 +199,76 @@ mod win {
         }
     }
 
-    /// Keeps a window off the screen while it already draws as if it were visible.
-    pub fn cloak(window: isize, cloaked: bool) {
-        let value: BOOL = cloaked.into();
-        // SAFETY: Windows checks the handle and reads four bytes.
-        unsafe { DwmSetWindowAttribute(window as HWND, DWMWA_CLOAK as u32, (&raw const value).cast(), 4) };
+    /// Whether the app can work from the notification area.
+    pub const TRAY: bool = true;
+
+    fn handle(window: &slint::Window) -> Option<HWND> {
+        match window.window_handle().window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
+            _ => None,
+        }
+    }
+
+    /// Reports events of the native window and returns its handle, or nothing if it does not
+    /// exist yet. `report` must not wait for the main thread. Watching it again changes nothing.
+    pub fn watch(window: &slint::Window, report: fn(WindowEvent)) -> Option<isize> {
+        let window = handle(window)?;
+        // SAFETY: the handle belongs to this thread, and the function pointer lives forever.
+        unsafe { SetWindowSubclass(window, Some(watcher), 1, report as usize) };
+        Some(window as isize)
+    }
+
+    unsafe extern "system" fn watcher(
+        window: HWND,
+        message: u32,
+        w: WPARAM,
+        l: LPARAM,
+        id: usize,
+        report: usize,
+    ) -> LRESULT {
+        // SAFETY: `watch` passed this function pointer, and Windows the rest.
+        unsafe {
+            let report: fn(WindowEvent) = std::mem::transmute(report);
+            match message {
+                WM_SIZE if w == SIZE_MINIMIZED as usize => report(WindowEvent::Minimized),
+                WM_SIZE => report(WindowEvent::Resized {
+                    width: l as u32 & 0xFFFF,
+                    height: l as u32 >> 16,
+                    maximized: w == SIZE_MAXIMIZED as usize,
+                }),
+                // The message is a window of its own. It would keep the keyboard after a click here.
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN if GetFocus() != window => {
+                    SetFocus(window);
+                }
+                WM_NCDESTROY => {
+                    RemoveWindowSubclass(window, Some(watcher), id);
+                }
+                _ => {}
+            }
+            DefSubclassProc(window, message, w, l)
+        }
+    }
+
+    /// Puts a window in front of the others, also when it was minimized.
+    pub fn bring_to_front(window: &slint::Window) {
+        window.set_minimized(false);
+        if let Some(window) = handle(window) {
+            // SAFETY: Windows checks the handle.
+            unsafe { SetForegroundWindow(window) };
+        }
+    }
+
+    /// The size of the primary screen in pixels.
+    pub fn screen_size() -> Option<(u32, u32)> {
+        // SAFETY: only reads numbers, 0 on failure.
+        let size = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        (size.0 > 0 && size.1 > 0).then_some((size.0 as u32, size.1 as u32))
+    }
+
+    /// Physical pixels per logical one on that screen.
+    pub fn screen_scale() -> f32 {
+        // SAFETY: only reads a number.
+        unsafe { GetDpiForSystem() as f32 / 96.0 }
     }
 
     /// The pipe AWESOM-O 3000 listens on for this user and session.
@@ -283,7 +367,23 @@ mod win {
 
 #[cfg(not(windows))]
 mod dev {
+    use super::WindowEvent;
     use crate::error::Result;
+
+    pub const TRAY: bool = false;
+
+    pub fn watch(_window: &slint::Window, _report: fn(WindowEvent)) -> Option<isize> {
+        Some(0)
+    }
+    pub fn bring_to_front(window: &slint::Window) {
+        window.set_minimized(false);
+    }
+    pub fn screen_size() -> Option<(u32, u32)> {
+        None
+    }
+    pub fn screen_scale() -> f32 {
+        1.0
+    }
 
     pub const SECURE: bool = false;
 

@@ -18,14 +18,15 @@ import time
 import winreg
 from pathlib import Path
 
-from PIL import ImageChops, ImageGrab
+from PIL import ImageChops, ImageGrab, ImageStat
 from playwright.sync_api import sync_playwright
+from pywinauto import mouse
+
+from window import Window, browser_processes, message_page, press, user32, windows_of
 
 exe, shots = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 shots.mkdir(parents=True, exist_ok=True)
-user32 = ctypes.windll.user32
-user32.SetProcessDPIAware()
-last_error = None
+PORT = 9333
 
 
 class Blob(ctypes.Structure):
@@ -78,44 +79,12 @@ def wait(what, check, seconds=20):
     raise SystemExit(f"FAILED: {what}")
 
 
-def texts(window):
-    found = []
-
-    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-    def visit(child, _):
-        text = ctypes.create_unicode_buffer(500)
-        user32.GetWindowTextW(child, text, 500)
-        found.append(text.value)
-        return True
-
-    user32.EnumChildWindows(window, visit, 0)
-    return found
-
-
 def diagnose():
-    for window in windows_of(app.pid):
-        print("Window texts:", texts(window))
-    print("App exit code:", app.poll(), "windows:", windows_of(app.pid), "last error:", last_error)
+    print("App exit code:", app.poll(), "windows:", windows_of(app.pid), "message:", window.message())
+    window.describe()
     subprocess.run(["powershell", "-NoProfile", "-Command",
                     "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | % CommandLine"])
     ImageGrab.grab(all_screens=True).save(shots / "failure.png")
-
-
-def windows_of(pid):
-    found = []
-
-    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-    def visit(window, _):
-        owner = wt.DWORD()
-        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
-        title = ctypes.create_unicode_buffer(64)
-        user32.GetWindowTextW(window, title, 64)
-        if owner.value == pid and title.value == "SwiftBox" and user32.IsWindowVisible(window):
-            found.append(window)
-        return True
-
-    user32.EnumWindows(visit, 0)
-    return found
 
 
 def on_screen(window):
@@ -124,26 +93,17 @@ def on_screen(window):
     return user32.IsWindowVisible(window) and not cloaked.value
 
 
-def picture(window):
-    # Leave out the title bar, which Windows animates by itself.
-    area = wt.RECT()
-    user32.GetClientRect(window, ctypes.byref(area))
-    corner = wt.POINT(0, 0)
-    user32.ClientToScreen(window, ctypes.byref(corner))
-    return ImageGrab.grab((corner.x, corner.y, corner.x + area.right, corner.y + area.bottom)).convert("L")
-
-
 def check_first_frame(pid):
     """The first thing on screen must already be the finished mailbox."""
     end = time.time() + 20
-    while not (window := next(filter(on_screen, windows_of(pid)), None)):
+    while not next(filter(on_screen, windows_of(pid)), None):
         assert time.time() < end, "no window appeared"
         time.sleep(0.005)
     # Windows fades new windows in, which takes a moment.
     time.sleep(0.25)
-    first = picture(window)
+    first = window.picture().convert("L")
     time.sleep(3)
-    last = picture(window)
+    last = window.picture().convert("L")
     first.save(shots / "first-frame.png")
     last.save(shots / "last-frame.png")
     changed = 1.0
@@ -156,11 +116,6 @@ def check_first_frame(pid):
     assert changed < 0.005, "the window appeared before it was ready"
 
 
-def browser_processes(folder):
-    query = f"@(Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | ? CommandLine -like '*{folder.name}*').Count"
-    return int(subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True).stdout)
-
-
 def memory(pid):
     query = f"(Get-Process -Id {pid}).PrivateMemorySize64"
     return int(subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True).stdout) >> 20
@@ -170,9 +125,9 @@ local = Path(tempfile.mkdtemp(prefix="swiftbox-drive-"))
 old = local / "Letterbox" / "mail.db"
 seed(old)
 before = hashlib.sha256(old.read_bytes()).digest()
-env = {**os.environ, "LOCALAPPDATA": str(local), "SWIFTBOX_DEBUG_PORT": "9333"}
-started = time.time()
+env = {**os.environ, "LOCALAPPDATA": str(local), "SWIFTBOX_DEBUG_PORT": str(PORT)}
 app = subprocess.Popen([exe], env=env)
+window = Window(app.pid)
 
 
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -200,101 +155,104 @@ atexit.register(restore_startup, startup_command())
 restore_startup(None)
 
 
-def connect(playwright):
-    def attempt():
-        try:
-            browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:9333")
-            return next((p for c in browser.contexts for p in c.pages if "swiftbox" in p.url), None)
-        except Exception as e:
-            global last_error
-            last_error = e
-            return None
-    page = wait("page is running", attempt, 40)
-    page.set_default_timeout(10000)
-    # Playwright pretends a light system otherwise.
-    page.emulate_media(color_scheme="null")
-    return page
+def red(picture):
+    """How much of it has the color of unread mail."""
+    pixels = picture.convert("RGB").getdata()
+    return sum(r > 150 and g < 90 and b < 90 for r, g, b in pixels)
+
+
+def row_picture(part):
+    box = next(e[2] for e in window.all("ListItem") if part in e[1])
+    return ImageGrab.grab((box.left, box.top, box.right, box.bottom))
+
+
+def shot(name):
+    window.picture().save(shots / f"{name}.png")
 
 
 with sync_playwright() as playwright:
-    page = connect(playwright)
-    page.get_by_text("were copied to SwiftBox").wait_for()
-    page.screenshot(path=shots / "1-import.png")
-    page.get_by_role("button", name="Close").click()
-    wait("mail was imported", lambda: page.locator(".row").count() == 2)
-    assert page.locator(".row .spam").count() == 1
-    assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--badge')") == "#c50f1f"
-    assert page.locator(".row .badge:not(.spam)").count() == 0
-    colors = page.locator(".row").first.evaluate("row => ['.title', '.name'].map(s => getComputedStyle(row.querySelector(s)).color)")
-    assert colors[0] != colors[1], colors
+    wait("the import is announced", lambda: window.text("were copied to SwiftBox"), 40)
+    shot("1-import")
+    window.click("Close")
+    wait("mail was imported", lambda: len(window.rows()) == 2)
+    assert [r.endswith(", spam") for r in window.rows()] == [False, True], window.rows()
+    assert all(r.startswith("Unread, ") for r in window.rows()), window.rows()
+    assert red(row_picture("Mira")) > 50
     print("OK unread titles are colored", flush=True)
+    assert not window.message()
 
-    page.locator(".row", has_text="Mira").click()
-    reader = page.frame_locator("#frame")
-    reader.get_by_role("heading", name="Hello").wait_for()
-    assert reader.locator("img, script").count() == 0
+    window.click("Unread, Mira Chen")
+    page = wait("the message opens", lambda: message_page(playwright, PORT), 40)
+    page.get_by_role("heading", name="Hello").wait_for()
+    assert page.locator("img, script").count() == 0
     print("OK message is shown without images", flush=True)
-    page.locator("#files").click()
-    page.get_by_text("report.pdf  ·  2 KB").wait_for()
-    page.keyboard.press("Escape")
-    page.screenshot(path=shots / "2-reader.png")
-    reader.get_by_text("the page").click()
-    page.get_by_text("Open in browser?").wait_for()
-    page.get_by_text("https://example.org/page").wait_for()
-    page.get_by_role("button", name="Cancel").click()
-    print("OK links ask first", flush=True)
-    page.locator("#images").click()
-    wait("images load on request", lambda: reader.locator("img").count() == 2)
-    assert reader.locator("img[alt=far]").get_attribute("src") == "https://example.org/x.png"
-    assert reader.locator("img[alt=dot]").get_attribute("src") is None
-    assert page.evaluate("document.title") == "SwiftBox"
+    place = wait("the message is in the window", window.message)
+    left, top, right, bottom = window.area()
+    assert left + 300 < place[0] < place[2] <= right and top + 150 < place[1] < place[3] <= bottom, place
+    assert window.find("Save attachment report.pdf  ·  2 KB")
+    shot("2-reader")
+    page.get_by_text("the page").click(no_wait_after=True)
+    wait("links ask first", lambda: window.text("https://example.org/page"))
+    assert not window.message(), "the message covers the question"
+    shot("3-link")
+    window.click("Cancel")
+    wait("the message is back", window.message)
+    window.click("Load images")
+    wait("images load on request", lambda: page.locator("img").count() == 2)
+    assert page.locator("img[alt=far]").get_attribute("src") == "https://example.org/x.png"
+    assert page.locator("img[alt=dot]").get_attribute("src") is None
     # There is no sign-in, so the read flag cannot be sent and must come back.
-    wait("failed read change is rolled back", lambda: page.locator(".row.unread").count() == 2)
+    wait("failed read change is rolled back", lambda: sum(r.startswith("Unread") for r in window.rows()) == 2)
 
-    page.keyboard.press("Control+f")
-    page.keyboard.type("PRIZE 2")
-    wait("search narrows the list", lambda: page.locator(".row").count() == 1)
-    page.screenshot(path=shots / "3-search.png")
-    page.keyboard.press("Escape")
-    wait("the whole list is back", lambda: page.locator(".row").count() == 2)
-    page.locator(".row", has_text="Prize").get_by_title("Move to trash").click()
-    wait("deleting shows at once", lambda: page.locator(".row").count() == 1)
-    page.screenshot(path=shots / "4-undo.png")
-    page.locator("#undoButton").click()
-    wait("undo brings it back", lambda: page.locator(".row").count() == 2)
+    # The browser has the keyboard after a click in the message. The list must get it back.
+    mouse.click(coords=((place[0] + place[2]) // 2, place[3] - 20))
+    window.click("Unread, Mira Chen")
+    press("{DOWN}")
+    wait("the arrow keys move through the list", lambda: window.text("a2@example.org"))
+    press("^f")
+    press("PRIZE 2")
+    wait("search narrows the list", lambda: len(window.rows()) == 1)
+    shot("4-search")
+    press("{ESC}")
+    wait("the whole list is back", lambda: len(window.rows()) == 2)
+    window.click("Move to trash: Subject 2")
+    wait("deleting shows at once", lambda: len(window.rows()) == 1)
+    shot("5-undo")
+    window.click("Undo")
+    wait("undo brings it back", lambda: len(window.rows()) == 2)
 
-    page.locator("#menuButton").click()
-    page.locator("#settingsItem").click()
-    page.locator("select").select_option("Dark")
-    wait("dark theme", lambda: page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"))
-    startup = page.get_by_label("Start with Windows")
-    assert not startup.is_checked()
-    assert page.get_by_label("Windows notification").is_checked()
-    startup.click()
+    window.click("Settings")
+    assert not window.message(), "the message covers the settings"
+    bright = ImageStat.Stat(window.picture().convert("L")).mean[0]
+    window.click("Dark")
+    wait("dark theme", lambda: ImageStat.Stat(window.picture().convert("L")).mean[0] < 60 < bright)
+    assert not window.checked("Start with Windows")
+    assert window.checked("Show a Windows notification")
+    window.click("Start with Windows")
     wait("starting with Windows is registered", lambda: startup_command() == f'"{exe}" --tray')
-    page.screenshot(path=shots / "5-settings.png")
-    page.get_by_role("button", name="Done").click()
-    page.locator("#menuButton").click()
-    page.locator("#cleanupItem").click()
-    page.get_by_text("7 removed").wait_for()
-    page.get_by_text("This address only").wait_for()
-    page.screenshot(path=shots / "6-cleanup.png")
-    page.get_by_role("button", name="Close").click()
-    page.locator("#menuButton").click()
-    page.locator("#inboxItem").click()
-    page.locator(".entries .entry", has_text="example.org").click()
-    page.get_by_role("button", name="Trash 2 messages").click()
-    page.get_by_text("Trash at least 2 messages?").wait_for()
-    page.screenshot(path=shots / "7-inbox.png")
-    page.get_by_role("button", name="Move to trash", exact=True).last.click()
+    wait("the checkbox follows", lambda: window.checked("Start with Windows"))
+    shot("6-settings")
+    window.click("Auto trash")
+    wait("rules are listed", lambda: window.text("7 removed") and window.text("This address only"))
+    shot("7-rules")
+    window.click("Clean up")
+    window.click("example.org", "CheckBox")
+    window.click("Trash 2 messages")
+    wait("cleaning up asks first", lambda: window.text("Trash at least 2 messages?"))
+    shot("8-clean")
+    window.click("Move to trash")
     # There is no sign-in, so nothing can move and the mail must come back.
-    page.get_by_text("Moved 0 messages to trash").wait_for()
-    wait("failed cleanup is rolled back", lambda: page.locator(".row").count() == 2)
-    page.get_by_role("button", name="Close").click()
+    wait("the result is shown", lambda: window.text("Moved 0 messages to trash"))
+    window.click("Mail")
+    wait("failed cleanup is rolled back", lambda: len(window.rows()) == 2)
+    window.click("Unread, Mira Chen")
+    page = wait("the message opens again", lambda: message_page(playwright, PORT))
+    wait("the message is dark too", lambda: page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"))
+    wait("the message is visible", window.message)
+    shot("9-dark")
     print("Memory with window:", memory(app.pid), "MB, plus the browser", flush=True)
 
-    window = wait("window is visible", lambda: windows_of(app.pid))[0]
-    user32.ShowWindow(window, 6)
+    user32.ShowWindow(window.handle, 6)
     wait("minimizing closes the window", lambda: not windows_of(app.pid))
     wait("the browser processes end", lambda: browser_processes(local) == 0)
     assert app.poll() is None
@@ -303,34 +261,32 @@ with sync_playwright() as playwright:
     second = subprocess.Popen([exe], env=env)
     check_first_frame(app.pid)
     assert second.wait(10) == 0
-    window = wait("launching again reopens the window", lambda: windows_of(app.pid))[0]
-    page = connect(playwright)
-    wait("mail is back", lambda: page.locator(".row").count() == 2)
-    page.screenshot(path=shots / "8-reopened.png")
-    user32.PostMessageW(window, 0x10, 0, 0)
+    wait("launching again reopens the window", lambda: windows_of(app.pid))
+    wait("mail is back", lambda: len(window.rows()) == 2)
+    window.click("Unread, Mira Chen")
+    wait("messages open in the new window", lambda: message_page(playwright, PORT) and window.message())
+    shot("10-reopened")
+    user32.PostMessageW(window.handle, 0x10, 0, 0)
     assert app.wait(20) == 0
     print("OK closing the window exits", flush=True)
 
-    app = subprocess.Popen(startup_command(), env=env)
-    time.sleep(5)
-    assert app.poll() is None and not windows_of(app.pid) and browser_processes(local) == 0
-    assert subprocess.Popen(startup_command(), env=env).wait(10) == 0
-    time.sleep(1)
-    assert not windows_of(app.pid)
-    print("OK Windows starts it in the tray, without a window", flush=True)
-    assert subprocess.Popen([exe], env=env).wait(10) == 0
-    window = wait("launching opens the window from the tray", lambda: windows_of(app.pid))[0]
-    page = connect(playwright)
-    wait("mail is listed", lambda: page.locator(".row").count() == 2)
-    page.locator("#menuButton").click()
-    page.locator("#settingsItem").click()
-    startup = page.get_by_label("Start with Windows")
-    assert startup.is_checked()
-    startup.click()
-    wait("starting with Windows is removed", lambda: startup_command() is None)
-    page.get_by_role("button", name="Done").click()
-    user32.PostMessageW(window, 0x10, 0, 0)
-    assert app.wait(20) == 0
+app = subprocess.Popen(startup_command(), env=env)
+window = Window(app.pid)
+time.sleep(5)
+assert app.poll() is None and not windows_of(app.pid) and browser_processes(local) == 0
+assert subprocess.Popen(startup_command(), env=env).wait(10) == 0
+time.sleep(1)
+assert not windows_of(app.pid)
+print("OK Windows starts it in the tray, without a window", flush=True)
+assert subprocess.Popen([exe], env=env).wait(10) == 0
+wait("launching opens the window from the tray", lambda: windows_of(app.pid))
+wait("mail is listed", lambda: len(window.rows()) == 2)
+window.click("Settings")
+wait("the choice is kept", lambda: window.checked("Start with Windows"))
+window.click("Start with Windows")
+wait("starting with Windows is removed", lambda: startup_command() is None)
+user32.PostMessageW(window.handle, 0x10, 0, 0)
+assert app.wait(20) == 0
 
 assert hashlib.sha256(old.read_bytes()).digest() == before
 print("OK the original database is unchanged")

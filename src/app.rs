@@ -45,8 +45,6 @@ const RISKY: [&str; 15] = [
 
 /// What the app asks of the window and tray.
 pub enum Output {
-    /// The page has drawn the mailbox, so the window can appear.
-    Reveal,
     /// A message for the page.
     Page(Value),
     Theme(u8),
@@ -60,18 +58,12 @@ pub enum Output {
     Exit,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct Request {
-    call: u64,
-    #[serde(flatten)]
-    command: Command,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum Command {
+/// What the user can do. Tests write these as JSON.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase"))]
+pub enum Command {
     Ready,
-    Drawn,
     Refresh,
     More,
     Select {
@@ -303,18 +295,8 @@ impl App {
         app
     }
 
-    pub fn handle(self: &Arc<Self>, request: Request) {
-        let app = self.clone();
-        tokio::spawn(async move {
-            let answer = match app.run(request.command).await {
-                Ok(value) => json!({"type": "reply", "call": request.call, "value": value}),
-                Err(e) => json!({"type": "reply", "call": request.call, "error": e.to_string()}),
-            };
-            app.page(answer);
-        });
-    }
-
-    async fn run(self: &Arc<Self>, command: Command) -> Result<Value> {
+    /// Must be called inside the async runtime, like everything that starts work.
+    pub async fn run(self: Arc<Self>, command: Command) -> Result<Value> {
         match command {
             Command::Ready => {
                 {
@@ -326,7 +308,6 @@ impl App {
                 self.load_rows();
                 self.refresh(false);
             }
-            Command::Drawn => self.reveal(),
             Command::Restart => self.restart().await?,
             Command::Refresh => self.refresh(false),
             Command::More => {
@@ -1095,6 +1076,7 @@ impl App {
     }
 
     /// Asks before a link in a message leaves the app.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn open_link(self: &Arc<Self>, url: String) {
         let app = self.clone();
         tokio::spawn(async move {
@@ -1545,10 +1527,6 @@ impl App {
 
     // The window.
 
-    pub fn reveal(&self) {
-        (self.output)(Output::Reveal);
-    }
-
     /// Whether the window may close now. Otherwise it closes once pending changes are done,
     /// or when the user closes it again.
     pub fn may_close(self: &Arc<Self>) -> bool {
@@ -1629,11 +1607,6 @@ impl App {
             (self.output)(Output::Tooltip("SwiftBox · Checking every 5 minutes".into()));
         }
     }
-
-    /// Shows a message that is not tied to a sync.
-    pub fn notice(&self, text: &str) {
-        self.page(json!({"type": "notice", "title": "SwiftBox", "text": text}));
-    }
 }
 
 /// Why trashing a whole domain deserves a warning: unrelated people share it, or it is the
@@ -1710,9 +1683,7 @@ mod tests {
             Self { app: App::new(Store::memory(), move |o| drop(send.send(o))), output }
         }
         async fn send(&self, command: Value) {
-            let mut request = command;
-            request["call"] = 1.into();
-            self.app.handle(serde_json::from_value(request).unwrap());
+            tokio::spawn(self.app.clone().run(serde_json::from_value(command).unwrap()));
         }
         /// Waits for a page message that the test accepts.
         async fn until(&mut self, accept: impl Fn(&Value) -> bool) -> Value {
@@ -1857,8 +1828,7 @@ mod tests {
         let left: Vec<_> = page.app.db.latest(9).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(left, ["0", "2", "3", "4", "5"]);
         // Too late now.
-        page.send(json!({"cmd": "undo"})).await;
-        page.until(|m| m["type"] == "reply").await;
+        page.app.clone().run(Command::Undo).await.unwrap();
         assert_eq!(page.app.db.latest(9).unwrap().len(), 5);
     }
 

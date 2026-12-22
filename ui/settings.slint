@@ -1,0 +1,256 @@
+import { Theme, Icons } from "theme.slint";
+import { Label, Muted, Button, Check, Segments, Line, Card, Page, Field, TextField, ErrorText, Pressable, Icon, Avatar, Ui } from "widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
+import { MailData, ConnectData } from "mail.slint";
+
+export struct AccountRow {
+    email: string,
+    initials: string,
+    kind: string,
+    error: string,
+}
+
+export global SettingsData {
+    // 0 system, 1 light, 2 dark
+    in-out property <int> theme;
+    in-out property <string> color;
+    in-out property <string> color-error;
+    in-out property <[color]> colors;
+    in-out property <int> color-index: -1;
+    in-out property <bool> startup;
+    in-out property <bool> tray;
+    in-out property <bool> notify;
+    in-out property <bool> awesomo;
+    in-out property <[AccountRow]> accounts;
+    in-out property <string> version;
+    in-out property <string> update;
+    callback choose-theme(int);
+    callback choose-color(int);
+    callback color-edited();
+    callback set-startup(bool);
+    callback set-tray(bool);
+    callback set-notify(bool);
+    callback set-awesomo(bool);
+    callback remove-account(int);
+    callback restart();
+}
+
+component Accounts inherits Card {
+    title: "Accounts";
+    VerticalLayout {
+        if SettingsData.accounts.length == 0: VerticalLayout {
+            padding: 16px;
+            padding-bottom: 0px;
+            Label { text: "No accounts connected yet."; color: Theme.muted; }
+        }
+        for account[i] in SettingsData.accounts: VerticalLayout {
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Avatar { initials: account.initials; strong: true; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Label { text: account.email; font-weight: 600; overflow: elide; min-width: 0px; }
+                    Muted { text: account.kind; }
+                    if account.error != "": ErrorText { text: account.error; font-size: 12px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Remove";
+                        label: "Remove account " + account.email;
+                        clicked => { SettingsData.remove-account(i); }
+                    }
+                }
+            }
+            Line { }
+        }
+        VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            Muted { text: "Connect an account"; }
+            FlexboxLayout {
+                spacing: 8px;
+                Button { text: "Sign in with Microsoft"; clicked => { ConnectData.connect(0); } }
+                Button { text: "Gmail via IMAP"; clicked => { ConnectData.connect(1); } }
+                Button { text: "Purelymail via IMAP"; clicked => { ConnectData.connect(2); } }
+                Button { text: "Sign in with Google (OAuth)"; clicked => { ConnectData.connect(3); } }
+            }
+        }
+    }
+}
+
+component Registrations inherits Card {
+    title: "OAuth app setup";
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Label {
+            text: "Signing in with Microsoft or Google needs one app registration per provider. Changes apply to new sign-ins. Connected accounts keep their existing registration.";
+            font-size: 13px;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        FlexboxLayout {
+            spacing: 8px;
+            Button { text: "Microsoft app setup"; clicked => { ConnectData.setup(false); } }
+            Button { text: "Google app setup"; clicked => { ConnectData.setup(true); } }
+        }
+    }
+}
+
+component Appearance inherits Card {
+    title: "Appearance";
+    VerticalLayout {
+        padding: 16px;
+        spacing: 16px;
+        Field {
+            label: "Theme";
+            Segments {
+                options: ["System", "Light", "Dark"];
+                index: SettingsData.theme;
+                chosen(i) => { SettingsData.choose-theme(i); }
+            }
+        }
+        Field {
+            label: "Color of unread mail";
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                for shade[i] in SettingsData.colors: VerticalLayout {
+                    alignment: center;
+                    Pressable {
+                        label: "Unread color " + (i + 1);
+                        accessible-checkable: true;
+                        accessible-checked: i == SettingsData.color-index;
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: shade;
+                        ring: Theme.text;
+                        clicked => { SettingsData.choose-color(i); }
+                        if i == SettingsData.color-index: Icon {
+                            commands: Icons.check;
+                            stroke: white;
+                            stroke-width: 2.2px;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            TextField {
+                label: "Or a color code";
+                horizontal-stretch: 0;
+                enabled: !Ui.modal;
+                text <=> SettingsData.color;
+                edited => { SettingsData.color-edited(); }
+            }
+            VerticalLayout {
+                alignment: end;
+                horizontal-stretch: 1;
+                Label {
+                    height: 32px;
+                    text: "Unread mail title";
+                    font-weight: 600;
+                    color: MailData.unread-color;
+                    overflow: elide;
+                    min-width: 0px;
+                }
+            }
+        }
+        if SettingsData.color-error != "": ErrorText { text: SettingsData.color-error; font-size: 12px; }
+    }
+}
+
+component Background inherits Card {
+    title: "Background and notifications";
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        Check {
+            text: "Start with Windows, in the notification area";
+            checked: SettingsData.startup;
+            toggled(on) => { SettingsData.set-startup(on); }
+        }
+        Check {
+            text: "Check mail every 5 minutes when minimized";
+            checked: SettingsData.tray;
+            toggled(on) => { SettingsData.set-tray(on); }
+        }
+        Check {
+            text: "Show a Windows notification for new inbox mail";
+            checked: SettingsData.notify;
+            toggled(on) => { SettingsData.set-notify(on); }
+        }
+        Check {
+            text: "Notify AWESOM-O of new inbox mail";
+            checked: SettingsData.awesomo;
+            toggled(on) => { SettingsData.set-awesomo(on); }
+        }
+    }
+}
+
+component About inherits Card {
+    title: "About";
+    HorizontalLayout {
+        padding: 16px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            spacing: 10px;
+            Label { text: "SwiftBox " + SettingsData.version; font-weight: 600; }
+            Label {
+                text: SettingsData.update != ""
+                    ? "Version " + SettingsData.update + " is ready to install."
+                    : "An installed copy looks for updates by itself.";
+                font-size: 13px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+            if SettingsData.update != "": HorizontalLayout {
+                alignment: start;
+                Button { text: "Restart and update"; clicked => { SettingsData.restart(); } }
+            }
+        }
+        // The credit that Slint's royalty-free licence asks for.
+        AboutSlint {
+            width: 150px;
+            height: 90px;
+        }
+    }
+}
+
+export component SettingsScreen inherits Page {
+    property <length> column: (self.visible-width - 2 * self.pad - 16px) / 2;
+    page := HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            alignment: start;
+            spacing: 16px;
+            width: root.wide ? root.column : 2 * root.column + 16px;
+            Accounts { }
+            Registrations { }
+            if !root.wide: Appearance { }
+            if !root.wide: Background { }
+            if !root.wide: About { }
+        }
+        if root.wide: VerticalLayout {
+            alignment: start;
+            spacing: 16px;
+            width: root.column;
+            Appearance { }
+            Background { }
+            About { }
+        }
+    }
+}

@@ -1,0 +1,234 @@
+import { Theme, Icons } from "theme.slint";
+import { Label, Muted, Button, Pressable, Icon, Line, Ui } from "widgets.slint";
+import { MailScreen, MailData, ReaderData, ConnectData, MailRow } from "mail.slint";
+import { CleanScreen, CleanData, DomainRow } from "clean.slint";
+import { RulesScreen, RulesData, RuleRow } from "rules.slint";
+import { SettingsScreen, SettingsData, AccountRow } from "settings.slint";
+import { Dialogs, AskData, FormData, Form, Paragraph } from "dialogs.slint";
+import { Palette, Spinner } from "std-widgets.slint";
+
+export {
+    Ui, Theme, MailData, ReaderData, ConnectData, MailRow, CleanData, DomainRow, RulesData, RuleRow,
+    SettingsData, AccountRow, AskData, FormData, Form, Paragraph
+}
+
+export enum Screen { mail, clean, rules, settings }
+
+export global AppData {
+    in-out property <Screen> screen;
+    in-out property <string> status;
+    in-out property <string> updated;
+    in-out property <bool> busy;
+    callback show(Screen);
+    callback refresh();
+}
+
+component NavButton inherits Pressable {
+    in property <Screen> screen;
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> compact;
+    in property <int> badge;
+    property <bool> chosen: AppData.screen == screen;
+    property <color> ink: chosen ? Theme.accent : self.hover ? Theme.text : Theme.muted;
+    label: text;
+    accessible-checkable: true;
+    accessible-checked: chosen;
+    height: compact ? 58px : 40px;
+    border-radius: 8px;
+    background: chosen ? Theme.accent-soft : self.hover ? Theme.chip : transparent;
+    clicked => { AppData.show(root.screen); }
+    Icon {
+        x: root.compact ? (root.width - self.width) / 2 : 12px;
+        y: root.compact ? 9px : (root.height - self.height) / 2;
+        width: 20px;
+        commands: root.icon;
+        stroke: root.ink;
+        stroke-width: 1.6px;
+    }
+    Label {
+        x: root.compact ? 0px : 44px;
+        y: root.compact ? 33px : 0px;
+        width: root.width - self.x;
+        height: root.compact ? 16px : root.height;
+        text: root.text;
+        font-size: root.compact ? 11px : 14px;
+        font-weight: root.chosen ? 600 : 400;
+        color: root.ink;
+        horizontal-alignment: root.compact ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+    }
+    if root.badge > 0: Rectangle {
+        x: root.compact ? root.width / 2 + 4px : root.width - self.width - 10px;
+        y: root.compact ? 5px : (root.height - self.height) / 2;
+        width: max(17px, count.preferred-width + 9px);
+        height: 17px;
+        border-radius: 8.5px;
+        background: Theme.accent;
+        count := Label {
+            text: root.badge > 99 ? "99+" : root.badge;
+            font-size: 10px;
+            font-weight: 700;
+            color: Theme.on-accent;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+component SideBar inherits Rectangle {
+    in property <bool> compact;
+    width: compact ? 96px : 208px;
+    background: Theme.bar;
+    VerticalLayout {
+        padding: root.compact ? 8px : 12px;
+        padding-top: 16px;
+        padding-bottom: 12px;
+        spacing: 4px;
+        if root.compact: Label {
+            text: "SwiftBox";
+            font-size: 17px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        if !root.compact: HorizontalLayout {
+            spacing: 10px;
+            padding-left: 6px;
+            Image { source: @image-url("../assets/logo.png"); width: 28px; height: 28px; }
+            Label { text: "SwiftBox"; font-size: 20px; font-weight: 700; horizontal-stretch: 1; }
+        }
+        Rectangle { height: 10px; }
+        NavButton { compact: root.compact; screen: Screen.mail; text: "Mail"; icon: Icons.mail; badge: MailData.unread; }
+        NavButton { compact: root.compact; screen: Screen.clean; text: "Clean up"; icon: Icons.broom; }
+        NavButton { compact: root.compact; screen: Screen.rules; text: "Auto trash"; icon: Icons.rules; }
+        Rectangle { vertical-stretch: 1; }
+        NavButton { compact: root.compact; screen: Screen.settings; text: "Settings"; icon: Icons.settings; }
+    }
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.line;
+    }
+}
+
+component TopBar inherits Rectangle {
+    background: Theme.bar;
+    vertical-stretch: 0;
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 11px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 14px;
+            Label {
+                text: AppData.screen == Screen.mail ? "Mail"
+                    : AppData.screen == Screen.clean ? "Clean up inbox"
+                    : AppData.screen == Screen.rules ? "Automatic cleanup"
+                    : "Settings";
+                font-size: 18px;
+                font-weight: 600;
+            }
+            Muted {
+                text: AppData.status;
+                accessible-label: "Status: " + AppData.status;
+                overflow: elide;
+                min-width: 0px;
+                horizontal-stretch: 1;
+            }
+            Muted { text: AppData.updated; }
+            if SettingsData.update != "": Button {
+                text: "Restart to update";
+                clicked => { SettingsData.restart(); }
+            }
+            Button {
+                primary: true;
+                text: AppData.busy ? "Checking…" : "Check mail";
+                label: "Check mail";
+                enabled: !AppData.busy && MailData.has-accounts;
+                clicked => { AppData.refresh(); }
+            }
+        }
+        Line { }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "SwiftBox";
+    icon: @image-url("../assets/logo.png");
+    preferred-width: 1180px;
+    preferred-height: 800px;
+    min-width: 800px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-size: 14px;
+
+    // 0 follows the system
+    public function set-theme(theme: int) {
+        Palette.color-scheme = theme == 1 ? ColorScheme.light : theme == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    // Shortcuts only work while something has the focus.
+    public function focus-page() {
+        if (AppData.screen == Screen.mail && MailData.has-accounts) {
+            mail.focus-list();
+        } else {
+            keys.focus();
+        }
+    }
+    out property <bool> dark: Theme.dark;
+    callback theme-changed();
+    changed dark => { root.theme-changed(); }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (Ui.modal) { return reject; }
+            if (event.text == Key.F5) { AppData.refresh(); return accept; }
+            if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
+                if (event.text == "f" && MailData.has-accounts) {
+                    AppData.show(Screen.mail);
+                    mail.focus-search();
+                    return accept;
+                }
+                if (event.text == "z" && MailData.undo-text != "") { MailData.undo(); return accept; }
+            }
+            reject
+        }
+        HorizontalLayout {
+            // placed by hand: the bar follows the window's width, so it must not set it
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            SideBar { compact: root.width < 1500px; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                TopBar { }
+                Rectangle {
+                    vertical-stretch: 1;
+                    // stays, so the list keeps its place
+                    mail := MailScreen { visible: AppData.screen == Screen.mail; }
+                    if AppData.screen == Screen.clean: CleanScreen { }
+                    if AppData.screen == Screen.rules: RulesScreen { }
+                    if AppData.screen == Screen.settings: SettingsScreen { }
+                }
+            }
+        }
+    }
+    Dialogs { visible: Ui.modal; }
+}
+
+export component Tray inherits SystemTrayIcon {
+    in property <string> hint: "SwiftBox";
+    callback open();
+    callback check();
+    callback quit();
+    icon: @image-url("../assets/logo.png");
+    title: "SwiftBox";
+    tooltip: hint;
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: "Open SwiftBox"; activated => { root.open(); } }
+        MenuItem { title: "Check now"; activated => { root.check(); } }
+        MenuSeparator { }
+        MenuItem { title: "Exit SwiftBox"; activated => { root.quit(); } }
+    }
+}

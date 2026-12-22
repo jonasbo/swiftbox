@@ -1,0 +1,46 @@
+import { Palette } from "std-widgets.slint";
+
+// The colours and sizes that SwiftBox shares with meritax.
+export global Theme {
+    out property <bool> dark: Palette.background.red < 128;
+    out property <color> bg: dark ? #0b0e15 : #f3f5f8;
+    // Also in ui/reader.css and src/webview.rs.
+    out property <color> card: dark ? #131824 : #ffffff;
+    // the navigation bar and floating boxes
+    out property <color> bar: dark ? #0f131c : #ffffff;
+    out property <color> raised: dark ? #1c2333 : #ffffff;
+    out property <color> text: dark ? #e8ebf2 : #151a23;
+    out property <color> muted: dark ? #949db0 : #5d6677;
+    out property <color> line: dark ? #232a3a : #e2e6ec;
+    out property <color> line-strong: dark ? #3a4358 : #c3cad5;
+    out property <color> accent: dark ? #4d9bf0 : #1f6fd1;
+    out property <color> accent-soft: dark ? #1b3352 : #dfebfb;
+    out property <color> on-accent: dark ? #0b0e15 : #ffffff;
+    out property <color> pos: dark ? #4cc38a : #12794a;
+    out property <color> neg: dark ? #ff7b7b : #c62f35;
+    out property <color> warn: dark ? #e5b15c : #8a5300;
+    out property <color> warn-soft: dark ? #33291a : #fdf2de;
+    out property <color> chip: dark ? #1f2636 : #edf0f4;
+    out property <color> row-hover: dark ? #192030 : #f5f8fc;
+
+    out property <length> font: 14px;
+    out property <length> small: 12px;
+}
+
+// Drawings on a grid of 24 units, for `Icon`.
+export global Icons {
+    out property <string> mail: "M4 6h16v12H4z M4 7l8 6l8 -6";
+    out property <string> broom: "M20 4l-8 8 M9 10l5 5l-3 5h-4l-4 -4v-1z M7 14l3 4";
+    out property <string> rules: "M12 3l7 3v5c0 5 -3 8 -7 10c-4 -2 -7 -5 -7 -10V6z M9 12l2 2l4 -4";
+    out property <string> settings: "M4 7h9 M18 7h2 M13 5h5v4h-5z M4 17h2 M11 17h9 M6 15h5v4H6z";
+    out property <string> search: "M11 5a6 6 0 1 0 0 12a6 6 0 1 0 0 -12 M15.5 15.5L20 20";
+    out property <string> trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1 -13 M10 11v5 M14 11v5";
+    out property <string> clip: "M19 11l-7.5 7.5a4.5 4.5 0 0 1 -6.4 -6.4l8 -8a3 3 0 0 1 4.3 4.3l-8 8a1.5 1.5 0 0 1 -2.1 -2.1l7 -7";
+    out property <string> image: "M4 5h16v14H4z M4 16l5 -5l4 4l2 -2l5 4 M15.5 9v0.3";
+    out property <string> text: "M5 6h14 M5 10h14 M5 14h14 M5 18h8";
+    out property <string> leave: "M10 5H5v14h5 M10 12h10 M16 8l4 4l-4 4";
+    out property <string> block: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0 -16 M6.5 6.5l11 11";
+    out property <string> warning: "M12 4L3 20h18z M12 10v5 M12 17.3v0.3";
+    out property <string> check: "M5 12l5 5l9 -10";
+    out property <string> close: "M6 6l12 12 M18 6L6 18";
+}
