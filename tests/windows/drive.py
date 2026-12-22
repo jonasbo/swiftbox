@@ -22,7 +22,7 @@ from PIL import ImageChops, ImageGrab, ImageStat
 from playwright.sync_api import sync_playwright
 from pywinauto import mouse
 
-from window import Window, browser_processes, message_page, press, user32, windows_of
+from window import Window, browser_processes, click_tray, message_page, press, tray_window, user32, windows_of
 
 exe, shots = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 shots.mkdir(parents=True, exist_ok=True)
@@ -256,9 +256,17 @@ with sync_playwright() as playwright:
     window.click("Mail")
     wait("failed cleanup is rolled back", lambda: len(window.rows()) == 2)
     window.click("Unread, Mira Chen")
+    def bright():
+        m = window.message()
+        return m and round(ImageStat.Stat(ImageGrab.grab(m).convert("L")).mean[0])
+    t = time.time()
+    for _ in range(8):
+        print("OK bright", round(time.time() - t, 1), bright(), page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"), flush=True); time.sleep(.5)
     page = wait("the message opens again", lambda: message_page(playwright, PORT))
     wait("the message is dark too", lambda: page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"))
     wait("the message is visible", window.message)
+    for _ in range(8):
+        print("OK bright", round(time.time() - t, 1), bright(), page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"), flush=True); time.sleep(.5)
     shot("9-dark")
     print("Memory with window:", memory(app.pid), "MB, plus the browser", flush=True)
 
@@ -266,6 +274,7 @@ with sync_playwright() as playwright:
     wait("minimizing closes the window", lambda: not windows_of(app.pid))
     wait("the browser processes end", lambda: browser_processes(local) == 0)
     assert app.poll() is None
+    wait("the icon is in the notification area", lambda: tray_window(app.pid))
     print("Memory in tray:", memory(app.pid), "MB", flush=True)
 
     second = subprocess.Popen([exe], env=env)
@@ -283,13 +292,15 @@ with sync_playwright() as playwright:
 app = subprocess.Popen(startup_command(), env=env)
 window = Window(app.pid)
 time.sleep(5)
+print("OK state", app.poll(), windows_of(app.pid), browser_processes(local))
 assert app.poll() is None and not windows_of(app.pid) and browser_processes(local) == 0
 assert subprocess.Popen(startup_command(), env=env).wait(10) == 0
 time.sleep(1)
-assert not windows_of(app.pid)
+assert not windows_of(app.pid) and tray_window(app.pid)
 print("OK Windows starts it in the tray, without a window", flush=True)
-assert subprocess.Popen([exe], env=env).wait(10) == 0
-wait("launching opens the window from the tray", lambda: windows_of(app.pid))
+click_tray(tray_window(app.pid))
+wait("clicking the icon opens the window", lambda: windows_of(app.pid))
+wait("the icon goes away", lambda: not tray_window(app.pid))
 wait("mail is listed", lambda: len(window.rows()) == 2)
 window.click("Settings")
 wait("the choice is kept", lambda: window.checked("Start with Windows"))

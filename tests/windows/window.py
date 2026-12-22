@@ -12,6 +12,8 @@ from pywinauto.keyboard import send_keys
 from pywinauto.uia_element_info import UIAElementInfo
 
 user32 = ctypes.windll.user32
+user32.FindWindowExW.argtypes = wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR
+user32.FindWindowExW.restype = wt.HWND
 user32.SetProcessDPIAware()
 CONTROLS = "Button", "CheckBox", "ListItem", "Edit"
 
@@ -31,6 +33,26 @@ def windows_of(pid):
 
     user32.EnumWindows(visit, 0)
     return found
+
+
+def tray_window(pid):
+    """The hidden window behind the icon in the notification area, once Windows shows that icon."""
+
+    class Icon(ctypes.Structure):
+        _fields_ = [("size", wt.DWORD), ("window", wt.HWND), ("id", wt.UINT), ("guid", ctypes.c_byte * 16)]
+
+    window, owner = None, wt.DWORD()
+    while window := user32.FindWindowExW(None, window, "SlintSystemTrayWindow", None):
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        icon = Icon(ctypes.sizeof(Icon), window, 1)
+        if owner.value == pid and ctypes.windll.shell32.Shell_NotifyIconGetRect(ctypes.byref(icon), ctypes.byref(wt.RECT())) == 0:
+            return window
+    return None
+
+
+def click_tray(window):
+    """What Windows sends for a click on the icon, which may be hidden behind the arrow."""
+    user32.PostMessageW(window, 0x8001, 1, 0x202)
 
 
 def browser_processes(folder):

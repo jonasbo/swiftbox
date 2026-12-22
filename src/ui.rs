@@ -190,6 +190,8 @@ pub struct Ui {
     tray: RefCell<Option<Tray>>,
     tooltip: RefCell<String>,
     visible: Cell<bool>,
+    /// The window appears with the next mail. Without this, mail that arrives in the tray would open it.
+    opening: Cell<bool>,
     /// Counts sign-ins and forms, so a late result of a cancelled one can be told apart.
     form: Cell<u64>,
     /// The account of the message that "Always trash domain" was opened for.
@@ -267,6 +269,7 @@ impl Ui {
             tray: RefCell::default(),
             tooltip: RefCell::new("SwiftBox".into()),
             visible: Cell::new(false),
+            opening: Cell::new(false),
             form: Cell::new(0),
             form_owner: RefCell::default(),
             app,
@@ -822,6 +825,7 @@ impl Ui {
         if self.visible.get() {
             return platform::bring_to_front(self.window.window());
         }
+        self.opening.set(true);
         self.act(Command::Ready);
         // The window appears with the first mail in it. Never leave the user without one.
         let ui = self.clone();
@@ -829,7 +833,7 @@ impl Ui {
     }
 
     fn appear(self: &Rc<Self>) {
-        if self.visible.replace(true) {
+        if !self.opening.replace(false) || self.visible.replace(true) {
             return;
         }
         if let Err(e) = self.window.show() {
