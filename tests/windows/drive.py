@@ -110,7 +110,7 @@ def windows_of(pid):
         user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
         title = ctypes.create_unicode_buffer(64)
         user32.GetWindowTextW(window, title, 64)
-        if owner.value == pid and title.value == "swiftbox" and user32.IsWindowVisible(window):
+        if owner.value == pid and title.value == "SwiftBox" and user32.IsWindowVisible(window):
             found.append(window)
         return True
 
@@ -217,7 +217,7 @@ def connect(playwright):
 
 with sync_playwright() as playwright:
     page = connect(playwright)
-    page.get_by_text("were copied to swiftbox").wait_for()
+    page.get_by_text("were copied to SwiftBox").wait_for()
     page.screenshot(path=shots / "1-import.png")
     page.get_by_role("button", name="Close").click()
     wait("mail was imported", lambda: page.locator(".row").count() == 2)
@@ -246,7 +246,7 @@ with sync_playwright() as playwright:
     wait("images load on request", lambda: reader.locator("img").count() == 2)
     assert reader.locator("img[alt=far]").get_attribute("src") == "https://example.org/x.png"
     assert reader.locator("img[alt=dot]").get_attribute("src") is None
-    assert page.evaluate("document.title") == "swiftbox"
+    assert page.evaluate("document.title") == "SwiftBox"
     # There is no sign-in, so the read flag cannot be sent and must come back.
     wait("failed read change is rolled back", lambda: page.locator(".row.unread").count() == 2)
 

@@ -644,7 +644,7 @@ impl App {
         };
         self.push_status(&s);
         drop(s);
-        (self.output)(Output::Tooltip("swiftbox · Checking mail…".into()));
+        (self.output)(Output::Tooltip("SwiftBox · Checking mail…".into()));
         let app = self.clone();
         tokio::spawn(async move {
             join_all(accounts.iter().map(|a| app.sync_account(a, more, &once))).await;
@@ -711,7 +711,7 @@ impl App {
         s.status = if !complete {
             s.errors.values().cloned().collect::<Vec<_>>().join(" • ")
         } else if accounts.iter().all(|a| a.demo) {
-            "Sample mailbox  ·  Resets when you close swiftbox".into()
+            "Sample mailbox  ·  Resets when you close SwiftBox".into()
         } else {
             "Up to date".into()
         };
@@ -728,9 +728,9 @@ impl App {
         let again = s.again.take();
         drop(s);
         (self.output)(Output::Tooltip(if complete {
-            format!("swiftbox · Checked at {}", now.format("%H:%M"))
+            format!("SwiftBox · Checked at {}", now.format("%H:%M"))
         } else {
-            "swiftbox · Check incomplete. Open swiftbox for details.".into()
+            "SwiftBox · Check incomplete. Open SwiftBox for details.".into()
         }));
         self.push_settings();
         self.load_rows();
@@ -1452,7 +1452,7 @@ impl App {
         })?;
         if let Some(old) = previous {
             let text = format!(
-                "Reconnect {} using IMAP? swiftbox will rebuild this account’s cache and keep its cleanup rules. Messages on the server stay in place.",
+                "Reconnect {} using IMAP? SwiftBox will rebuild this account’s cache and keep its cleanup rules. Messages on the server stay in place.",
                 old.email
             );
             if !self.ask("Replace existing connection?", text, "Reconnect").await {
@@ -1626,13 +1626,13 @@ impl App {
             s.limit = PAGE;
             s.search.clear();
             drop(s);
-            (self.output)(Output::Tooltip("swiftbox · Checking every 5 minutes".into()));
+            (self.output)(Output::Tooltip("SwiftBox · Checking every 5 minutes".into()));
         }
     }
 
     /// Shows a message that is not tied to a sync.
     pub fn notice(&self, text: &str) {
-        self.page(json!({"type": "notice", "title": "swiftbox", "text": text}));
+        self.page(json!({"type": "notice", "title": "SwiftBox", "text": text}));
     }
 }
 

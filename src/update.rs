@@ -55,7 +55,7 @@ mod win {
     pub fn install() -> Result<(), String> {
         match start(false, Vec::new()) {
             Ok(true) => Ok(()),
-            Ok(false) => Err("The update is no longer there. swiftbox will download it again.".into()),
+            Ok(false) => Err("The update is no longer there. SwiftBox will download it again.".into()),
             Err(e) => Err(format!("The update could not be installed.\n\n{e}")),
         }
     }
