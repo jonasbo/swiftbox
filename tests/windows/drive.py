@@ -187,7 +187,8 @@ def startup_command():
 
 
 def restore_startup(command):
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, access=winreg.KEY_SET_VALUE) as key:
+    # A fresh Windows user may not have the key yet.
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, access=winreg.KEY_SET_VALUE) as key:
         if command:
             winreg.SetValueEx(key, "swiftbox", 0, winreg.REG_SZ, command)
         elif startup_command():
