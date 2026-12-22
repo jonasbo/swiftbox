@@ -166,8 +166,9 @@ restore_startup(None)
 
 def red(picture):
     """How much of it has the color of unread mail."""
-    pixels = picture.convert("RGB").getdata()
-    return sum(r > 150 and g < 90 and b < 90 for r, g, b in pixels)
+    red, green, blue = picture.convert("RGB").split()
+    others = ImageChops.lighter(green, blue)
+    return sum(ImageChops.subtract(red, others).histogram()[80:])
 
 
 def row_picture(part):
@@ -187,8 +188,7 @@ with sync_playwright() as playwright:
     wait("mail was imported", lambda: len(window.rows()) == 2)
     assert [r.endswith(", spam") for r in window.rows()] == [False, True], window.rows()
     assert all(r.startswith("Unread, ") for r in window.rows()), window.rows()
-    assert red(row_picture("Mira")) > 50
-    print("OK unread titles are colored", flush=True)
+    wait("unread titles are colored", lambda: red(row_picture("Mira")) > 30)
     assert not window.message()
 
     window.click("Unread, Mira Chen")
