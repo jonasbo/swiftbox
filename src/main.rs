@@ -13,6 +13,7 @@ mod reader;
 mod remote;
 mod store;
 mod unsubscribe;
+mod update;
 mod web;
 
 use app::{App, Key, Output, Placement};
@@ -70,11 +71,16 @@ fn local_folder() -> PathBuf {
 }
 
 fn main() {
+    let updated = update::begin();
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     let proxy = events.create_proxy();
     let show = proxy.clone();
     let start_in_tray = std::env::args().any(|a| a == TRAY_ARGUMENT);
     if !platform::single_instance(start_in_tray, move || drop(show.send_event(Message::Show))) {
+        return;
+    }
+    // Only now is it certain that no other copy is running. A failed update is not tried again at once.
+    if !updated && update::apply(start_in_tray) {
         return;
     }
     let folder = data_folder();
@@ -101,6 +107,9 @@ fn main() {
     let _runtime = runtime.enter();
     let output = proxy.clone();
     let app = App::new(db, move |o| drop(output.send_event(Message::App(o))));
+
+    let updates = app.clone();
+    update::watch(move |version| updates.update_ready(version));
 
     let mut context = WebContext::new(Some(folder.join("WebView")));
     let mut shell: Option<Shell> = None;
@@ -209,6 +218,15 @@ fn main() {
                         }
                     }
                 }
+                Output::Restart => match update::install() {
+                    Ok(()) => {
+                        if let Some(shell) = &shell {
+                            shell.save(&app);
+                        }
+                        *flow = ControlFlow::Exit;
+                    }
+                    Err(e) => app.notice(&e),
+                },
                 Output::Exit => {
                     if let Some(shell) = &shell {
                         shell.save(&app);

@@ -149,14 +149,19 @@ mod win {
         Ok(format!("\"{}\" {}", exe.display(), crate::TRAY_ARGUMENT))
     }
 
-    /// Whether Windows starts this exe at sign-in. Also off if it was disabled in Task Manager.
-    pub fn startup() -> bool {
+    /// Whether the startup entry is for this exe and not for another copy.
+    fn registered() -> bool {
         let Ok(command) = startup_command() else { return false };
         let expected: Vec<u8> = wide(&command).into_iter().flat_map(u16::to_le_bytes).collect();
+        read_registry(RUN, NAME, RRF_RT_REG_SZ) == Some(expected)
+    }
+
+    /// Whether Windows starts this exe at sign-in. Also off if it was disabled in Task Manager.
+    pub fn startup() -> bool {
         // The first byte is odd for disabled entries.
         let disabled = read_registry(APPROVED, NAME, RRF_RT_REG_BINARY)
             .is_some_and(|state| state.first().is_some_and(|b| b & 1 == 1));
-        !disabled && read_registry(RUN, NAME, RRF_RT_REG_SZ) == Some(expected)
+        !disabled && registered()
     }
 
     pub fn set_startup(on: bool) -> Result<()> {
@@ -165,6 +170,14 @@ mod win {
         }
         set_registry(RUN, NAME, &startup_command()?)?;
         delete_registry(APPROVED, NAME)
+    }
+
+    /// Removes the entry when this copy is uninstalled.
+    pub fn forget_startup() {
+        if registered() {
+            let _ = delete_registry(RUN, NAME);
+            let _ = delete_registry(APPROVED, NAME);
+        }
     }
 
     /// Keeps a window off the screen while it already draws as if it were visible.

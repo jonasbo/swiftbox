@@ -10,7 +10,7 @@ use crate::{
     platform, reader,
     remote::{self, Job, Mailbox, Remote},
     store::Store,
-    unsubscribe,
+    unsubscribe, update,
     web::WebMailbox,
 };
 use futures_util::future::join_all;
@@ -55,6 +55,8 @@ pub enum Output {
     Tooltip(String),
     /// New inbox mail to notify the user of.
     Arrived(Vec<Mail>),
+    /// Install the downloaded update and start again.
+    Restart,
     Exit,
 }
 
@@ -124,6 +126,7 @@ enum Command {
         google: bool,
     },
     CancelSignIn,
+    Restart,
     PickGoogle,
     SaveRegistration {
         google: bool,
@@ -209,6 +212,8 @@ struct State {
     wanted: Option<Key>,
     /// Whether the page is running.
     ready: bool,
+    /// The version that waits for a restart.
+    update: Option<String>,
     status: String,
     updated: Value,
     signing_in: Option<CancellationToken>,
@@ -322,6 +327,7 @@ impl App {
                 self.refresh(false);
             }
             Command::Drawn => self.reveal(),
+            Command::Restart => self.restart().await?,
             Command::Refresh => self.refresh(false),
             Command::More => {
                 self.state.lock().limit += PAGE;
@@ -481,6 +487,8 @@ impl App {
             "awesomo": self.db.flag("awesomo"),
             "notify": self.db.flag("notify"),
             "startup": platform::startup(),
+            "version": update::version(),
+            "update": s.update,
             "listWidth": self.db.get::<f64>("settings", "listWidth").filter(|w| *w > 0.0).unwrap_or(360.0),
             "microsoft": microsoft.map(|r| json!({"client": r.client, "personal": r.personal_only})),
             "accounts": accounts.iter().map(|a| json!({
@@ -1561,6 +1569,25 @@ impl App {
         false
     }
 
+    /// A new version was downloaded and waits for a restart.
+    pub fn update_ready(&self, version: String) {
+        self.state.lock().update = Some(version);
+        self.push_settings();
+    }
+
+    /// Restarts into the downloaded update once pending changes are done.
+    async fn restart(self: &Arc<Self>) -> Result<()> {
+        if self.saving.load(SeqCst) > 0 {
+            return Err(Error::new("An attachment is still being saved. Try again in a moment."));
+        }
+        self.finish_deletions(&mut self.state.lock(), |_| true);
+        while self.pending.load(SeqCst) > 0 {
+            sleep(Duration::from_millis(50)).await;
+        }
+        (self.output)(Output::Restart);
+        Ok(())
+    }
+
     /// Moves to the tray once nothing needs the window anymore.
     pub fn window_minimized(self: &Arc<Self>) {
         if self.minimized.swap(true, SeqCst) || !self.db.flag("tray") {
@@ -1722,6 +1749,21 @@ mod tests {
         }
         let seen: Vec<_> = page.app.db.latest(9).unwrap().iter().map(|m| m.seen).collect();
         assert_eq!(seen, [true, false, false, false, false, false]);
+    }
+
+    #[tokio::test]
+    async fn update_restarts_after_pending_changes() {
+        let mut page = Page::new();
+        page.sample().await;
+        page.app.update_ready("9.0.0".into());
+        page.until(|m| m["update"] == "9.0.0").await;
+        let key = page.app.state.lock().rows[0].key();
+        page.send(json!({"cmd": "trash", "owner": key.0, "id": key.1})).await;
+        page.until(|m| m["type"] == "undo" && m["subject"].is_string()).await;
+        page.send(json!({"cmd": "restart"})).await;
+        while !matches!(page.output.recv().await.unwrap(), Output::Restart) {}
+        assert_eq!(page.app.pending.load(SeqCst), 0);
+        assert!(page.app.db.search("", 100).unwrap().iter().all(|m| m.key() != key));
     }
 
     #[tokio::test]
