@@ -10,6 +10,7 @@ import http.server
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import winreg
@@ -23,7 +24,8 @@ local = Path(os.environ["LOCALAPPDATA"])
 root, data = local / "jonasbo.swiftbox", local / "swiftbox"
 assert not root.exists() and not data.exists(), "swiftbox is already used on this computer"
 exe = root / "current" / "swiftbox.exe"
-releases = Path("target/test-releases").resolve()
+# Not in target, which CI keeps between runs: vpk refuses a version that was packed before.
+releases = Path(tempfile.mkdtemp(prefix="swiftbox-releases-"))
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
