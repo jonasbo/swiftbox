@@ -135,7 +135,19 @@ input[type=checkbox] { width: 18px; height: 18px; margin: 0; flex: none }
 input[type=color] { width: 100%; height: 48px; padding: 2px; background: none; border: 1px solid var(--line); border-radius: 4px }
 details { border: 1px solid var(--line); border-radius: 4px; padding: 8px 12px }
 details > * + * { margin-top: 8px }
-#rules { flex: 1; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px }
-#rules .entry { padding: 10px 0 }
-#rules .entry + .entry { border-top: 1px solid var(--line) }
-#rules p { padding: 20% 15%; text-align: center }
+.entries { flex: 1; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px }
+.entries .entry { padding: 10px 0 }
+.entries .entry + .entry { border-top: 1px solid var(--line) }
+.entries p { padding: 20% 15%; text-align: center }
+label.entry { display: flex }
+.entries .entry > input + div { flex: 1; min-width: 0 }
+.entries .entry > input { flex: none }
+.entries .entry > span { white-space: nowrap }
+.entries .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.filters, .choice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px }
+.filters > input { flex: 1 1 180px; width: auto !important }
+.filters > select { flex: 0 1 190px; width: auto }
+.choice > div { flex: 1; display: grid; gap: 6px }
+label.age { display: flex; align-items: center; gap: 8px; white-space: nowrap }
+label.age input { width: 76px !important }
+.warning { padding: 8px 12px; border-radius: 4px; background: #e99b1426; border: 1px solid var(--line) }

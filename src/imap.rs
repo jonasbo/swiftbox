@@ -5,10 +5,11 @@ use crate::{
     mail::{Account, FileRef, Mail, Preview, charset, decode_base64, decode_words, sender},
     remote::SyncHooks,
     store::Store,
+    unsubscribe,
 };
 use parking_lot::Mutex;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::LazyLock,
     time::{Duration, Instant},
 };
@@ -338,6 +339,34 @@ fn fetched(response: &[Item]) -> Option<HashMap<String, &Item>> {
         .then(|| items.chunks_exact(2).map(|pair| (pair[0].text().to_uppercase(), &pair[1])).collect())
 }
 
+/// Unfolds continued lines and returns every value of one header.
+fn header_values(raw: &str, name: &str) -> Vec<String> {
+    let unfolded = raw.replace("\r\n", "\n").replace("\n ", " ").replace("\n\t", " ");
+    unfolded
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim().to_string())
+        .collect()
+}
+
+/// The part of a message ID that names its folder and epoch.
+fn folder_of(id: &str) -> &str {
+    &id[..id.rfind(':').map_or(0, |i| i + 1)]
+}
+
+fn by_folder<'a>(ids: impl Iterator<Item = &'a String>) -> BTreeMap<&'a str, Vec<&'a String>> {
+    let mut folders = BTreeMap::<_, Vec<_>>::new();
+    for id in ids {
+        folders.entry(folder_of(id)).or_default().push(id);
+    }
+    folders
+}
+
+fn set(uids: &[u32]) -> String {
+    uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+}
+
 impl ImapMailbox {
     async fn discover(account: Account, mut connection: Connection) -> Result<Self> {
         let capabilities = capabilities(&mut connection).await?;
@@ -442,8 +471,8 @@ impl ImapMailbox {
     }
 
     async fn headers(&mut self, uids: &[u32], prefix: &str) -> Result<Vec<Mail>> {
-        let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        let (responses, _) = self.connection.command(&format!("UID FETCH {set} {HEADERS}"), None).await?;
+        let (responses, _) =
+            self.connection.command(&format!("UID FETCH {} {HEADERS}", set(uids)), None).await?;
         Ok(responses
             .iter()
             .filter_map(|r| self.summary(&fetched(r)?, prefix))
@@ -462,16 +491,7 @@ impl ImapMailbox {
         let date = items.get("INTERNALDATE")?.text();
         let time = chrono::DateTime::parse_from_str(date.trim(), "%d-%b-%Y %H:%M:%S %z").ok()?;
         let raw = items.iter().find(|(key, _)| key.starts_with("BODY[HEADER"))?.1.text();
-        // Unfold continued lines, then split into name and value.
-        let unfolded = raw.replace("\r\n", "\n").replace("\n ", " ").replace("\n\t", " ");
-        let values = |name: &str| -> Vec<String> {
-            unfolded
-                .lines()
-                .filter_map(|line| line.split_once(':'))
-                .filter(|(key, _)| key.trim().eq_ignore_ascii_case(name))
-                .map(|(_, value)| value.trim().to_string())
-                .collect()
-        };
+        let values = |name: &str| header_values(&raw, name);
         // A repeated From header is ambiguous, so treat it as absent.
         let (name, address) = match &values("From")[..] {
             [from] => sender(from),
@@ -492,8 +512,26 @@ impl ImapMailbox {
 
     pub async fn check(&mut self, id: &str) -> Result<Option<Mail>> {
         let uid = self.resolve(id, false).await?;
-        let prefix = &id[..=id.rfind(':').unwrap_or(0)];
-        Ok(self.headers(&[uid], prefix).await?.pop())
+        Ok(self.headers(&[uid], folder_of(id)).await?.pop())
+    }
+
+    /// Like `check`, for a group of cached messages.
+    pub async fn check_all(&mut self, mails: &[Mail]) -> Result<Vec<Option<Mail>>> {
+        let mut live = HashMap::new();
+        for (folder, ids) in by_folder(mails.iter().map(|m| &m.id)) {
+            let uids = self.resolve_all(&ids, false).await?;
+            live.extend(self.headers(&uids, folder).await?.into_iter().map(|m| (m.id.clone(), m)));
+        }
+        Ok(mails.iter().map(|m| live.remove(&m.id)).collect())
+    }
+
+    /// Resolves IDs of one folder, which then stays open.
+    async fn resolve_all(&mut self, ids: &[&String], write: bool) -> Result<Vec<u32>> {
+        let mut uids = Vec::new();
+        for id in ids {
+            uids.push(self.resolve(id, write).await?);
+        }
+        Ok(uids)
     }
 
     async fn fetch_item(&mut self, uid: u32, what: &str, key: &str) -> Result<Item> {
@@ -511,6 +549,13 @@ impl ImapMailbox {
     pub async fn body(&mut self, id: &str) -> Result<Preview> {
         let uid = self.resolve(id, false).await?;
         let structure = self.fetch_item(uid, "BODYSTRUCTURE", "BODYSTRUCTURE").await?;
+        let fields = unsubscribe::HEADERS.join(" ").to_uppercase();
+        let what = format!("BODY.PEEK[HEADER.FIELDS ({fields})]");
+        // Only a convenience, so the message opens without it too.
+        let raw = self.fetch_item(uid, &what, "BODY[HEADER").await.map(|i| i.text()).unwrap_or_default();
+        let [addresses, post] =
+            unsubscribe::HEADERS.map(|name| header_values(&raw, name).into_iter().next().unwrap_or_default());
+        let unsubscribe = unsubscribe::parse(&addresses, &post);
         let mut parts = Vec::new();
         describe(&structure, "", &mut parts);
         let files = parts.iter().filter(|p| p.is_file || !p.is_text()).map(|p| p.file.clone()).collect();
@@ -521,6 +566,8 @@ impl ImapMailbox {
             return Ok(Preview {
                 text: "No readable text in this message.".into(),
                 files,
+                unsubscribe,
+                list_checked: true,
                 ..Default::default()
             });
         };
@@ -530,6 +577,8 @@ impl ImapMailbox {
             html: part.file.mime.as_deref() == Some("text/html"),
             files,
             partial: false,
+            unsubscribe,
+            list_checked: true,
         })
     }
 
@@ -556,13 +605,19 @@ impl ImapMailbox {
         Ok(())
     }
 
-    /// Never falls back to deleting: without MOVE and a trash folder this fails.
     pub async fn trash(&mut self, id: &str) -> Result<()> {
+        self.trash_all(&[id.into()]).await
+    }
+
+    /// Never falls back to deleting: without MOVE and a trash folder this fails.
+    pub async fn trash_all(&mut self, ids: &[String]) -> Result<()> {
         let Some(trash) = self.trash.clone().filter(|_| self.capabilities.contains("MOVE")) else {
             return Err(Error::new("IMAP MOVE and a visible Trash folder are required."));
         };
-        let uid = self.resolve(id, true).await?;
-        self.connection.command(&format!("UID MOVE {uid} {}", quote(&trash)), None).await?;
+        for ids in by_folder(ids.iter()).values() {
+            let uids = self.resolve_all(ids, true).await?;
+            self.connection.command(&format!("UID MOVE {} {}", set(&uids), quote(&trash)), None).await?;
+        }
         Ok(())
     }
 
@@ -718,6 +773,7 @@ fn uudecode(data: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mail::Unsubscribe;
     use std::sync::Arc;
 
     #[derive(Default)]
@@ -753,11 +809,17 @@ mod tests {
         } else if op.starts_with("UID SEARCH ") {
             let none = state.spam && state.removed || op.contains("UNSEEN") && (state.spam || state.seen);
             reply(if none { "* SEARCH" } else { "* SEARCH 9" });
-        } else if op.starts_with("UID FETCH 9 ") {
+        } else if op.starts_with("UID FETCH 9") {
             if op.contains("BODYSTRUCTURE") {
                 reply(
                     "* 1 FETCH (UID 9 BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 5 1)(\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 4 NIL (\"ATTACHMENT\" (\"FILENAME\" \"file.pdf\"))) \"MIXED\"))",
                 );
+            } else if op.contains("BODY.PEEK[HEADER.FIELDS (LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)]") {
+                let data = "List-Unsubscribe: <mailto:u@example.org>,\r\n <https://example.org/u>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\r\n";
+                reply(&format!(
+                    "* 1 FETCH (UID 9 BODY[HEADER.FIELDS (LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)] {{{}}}\r\n{data})",
+                    data.len()
+                ));
             } else if op.contains("BODY.PEEK[1]") {
                 reply("* 1 FETCH (UID 9 BODY[1] {5}\r\nHello)");
             } else if op.contains("BODY.PEEK[2]") {
@@ -817,6 +879,10 @@ mod tests {
         let preview = api.body(&inbox.id).await.unwrap();
         assert!(preview.text == "Hello" && !state.lock().seen);
         assert!(preview.files.len() == 1 && preview.files[0].name == "file.pdf");
+        assert_eq!(
+            preview.unsubscribe.unwrap(),
+            Unsubscribe { url: "https://example.org/u".into(), one_click: true }
+        );
         assert_eq!(api.download(&inbox.id, &preview.files[0]).await.unwrap(), b"abc");
 
         api.mark_read(&inbox.id).await.unwrap();
@@ -827,6 +893,10 @@ mod tests {
         assert!(api.trash(&spam.id.replace(":123:", ":122:")).await.is_err());
         assert!(!state.lock().removed, "stale UIDVALIDITY");
         assert_eq!(api.check(&spam.id).await.unwrap().unwrap().address, spam.address);
+        let gone = Mail { id: spam.id.replace(":9", ":8"), ..spam.clone() };
+        let live = api.check_all(&[spam.clone(), gone, inbox.clone()]).await.unwrap();
+        let ids: Vec<_> = live.iter().map(|m| m.as_ref().map(|m| &m.id)).collect();
+        assert_eq!(ids, [Some(&spam.id), None, Some(&inbox.id)]);
         api.trash(&spam.id).await.unwrap();
         api.sync(&db, false, &hooks).await.unwrap();
         let left = db.latest(10).unwrap();

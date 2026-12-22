@@ -229,7 +229,19 @@ with sync_playwright() as playwright:
     page.locator("#menuButton").click()
     page.locator("#cleanupItem").click()
     page.get_by_text("7 removed").wait_for()
+    page.get_by_text("This address only").wait_for()
     page.screenshot(path=shots / "4-cleanup.png")
+    page.get_by_role("button", name="Close").click()
+    page.locator("#menuButton").click()
+    page.locator("#inboxItem").click()
+    page.locator(".entries .entry", has_text="example.org").click()
+    page.get_by_role("button", name="Trash 2 messages").click()
+    page.get_by_text("Trash at least 2 messages?").wait_for()
+    page.screenshot(path=shots / "5-inbox.png")
+    page.get_by_role("button", name="Move to trash", exact=True).last.click()
+    # There is no sign-in, so nothing can move and the mail must come back.
+    page.get_by_text("Moved 0 messages to trash").wait_for()
+    wait("failed cleanup is rolled back", lambda: page.locator(".row").count() == 2)
     page.get_by_role("button", name="Close").click()
     print("Memory with window:", memory(app.pid), "MB, plus the browser", flush=True)
 
@@ -246,7 +258,7 @@ with sync_playwright() as playwright:
     window = wait("launching again reopens the window", lambda: windows_of(app.pid))[0]
     page = connect(playwright)
     wait("mail is back", lambda: page.locator(".row").count() == 2)
-    page.screenshot(path=shots / "5-reopened.png")
+    page.screenshot(path=shots / "6-reopened.png")
     user32.PostMessageW(window, 0x10, 0, 0)
     assert app.wait(20) == 0
     print("OK closing the window exits", flush=True)

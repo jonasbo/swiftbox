@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod domain;
 mod error;
 mod imap;
 mod mail;
@@ -10,6 +11,7 @@ mod platform;
 mod reader;
 mod remote;
 mod store;
+mod unsubscribe;
 mod web;
 
 use app::{App, Output, Placement};

@@ -251,8 +251,33 @@ impl Store {
         .is_ok_and(|rows| !rows.is_empty())
     }
 
-    pub fn candidates(&self, a: &Account, rule: &Rule) -> Result<Vec<String>> {
-        self.query("SELECT id FROM mail WHERE owner=? AND addr=?", [&a.key, &rule.address], |r| r.get(0))
+    /// Cached mail that a rule matches, newest first.
+    pub fn candidates(&self, a: &Account, rule: &Rule) -> Result<Vec<Mail>> {
+        let mut found = Vec::new();
+        for (address, ..) in self.senders(&a.key, None)?.iter().filter(|s| rule.covers(&s.0)) {
+            let rows =
+                self.query("SELECT v,seen FROM mail WHERE owner=? AND addr=?", [&a.key, address], |r| {
+                    Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?))
+                })?;
+            found.extend(
+                rows.into_iter()
+                    .filter_map(|(v, seen)| Some(Mail { seen, ..serde_json::from_slice(&v).ok()? }))
+                    .filter(|m| rule.matches(a, m)),
+            );
+        }
+        found.sort_by(|a, b| (b.time, &a.id).cmp(&(a.time, &b.id)));
+        Ok(found)
+    }
+
+    /// Every sender in one account's cached mail with its messages and unread messages,
+    /// counting only dated mail up to `cutoff` if there is one.
+    pub fn senders(&self, owner: &str, cutoff: Option<i64>) -> Result<Vec<(String, u64, u64)>> {
+        self.query(
+            "SELECT addr,count(*),sum(seen=0) FROM mail
+             WHERE owner=?1 AND (?2 IS NULL OR t<=?2 AND t>?3) GROUP BY addr",
+            params![owner, cutoff, crate::mail::UNKNOWN_TIME],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)),
+        )
     }
 
     /// New unread inbox mail since the last check, dated `since` or later.

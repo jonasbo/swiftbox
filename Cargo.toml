@@ -17,6 +17,7 @@ html-escape = "0.2"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 parking_lot = "0.12"
 percent-encoding = "2"
+psl = "2"
 quoted_printable = "0.5"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "system-proxy"] }
 rfd = "0.18"
