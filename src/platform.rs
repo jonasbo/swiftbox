@@ -17,14 +17,15 @@ mod win {
     use windows_sys::{
         Win32::{
             Foundation::*,
+            Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
             Security::{
                 Authorization::ConvertSidToStringSidW, Cryptography::*, GetTokenInformation, TOKEN_QUERY,
                 TOKEN_USER, TokenUser,
             },
-            System::{RemoteDesktop::ProcessIdToSessionId, Threading::*},
+            System::{Registry::*, RemoteDesktop::ProcessIdToSessionId, Threading::*},
             UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow},
         },
-        core::w,
+        core::{BOOL, w},
     };
 
     pub const SECURE: bool = true;
@@ -60,15 +61,17 @@ mod win {
     }
 
     /// Makes this the only running copy. Otherwise asks the running copy to show its window.
-    /// `show` runs on its own thread whenever another copy is launched.
-    pub fn single_instance(show: impl Fn() + Send + 'static) -> bool {
+    /// `show` runs on its own thread whenever another copy is launched. A `quiet` copy just ends.
+    pub fn single_instance(quiet: bool, show: impl Fn() + Send + 'static) -> bool {
         // SAFETY: plain handle calls. Both handles live as long as the process.
         unsafe {
             let event = CreateEventW(null(), 0, 0, w!("Local\\swiftbox.Show.v1"));
             let mutex = CreateMutexW(null(), 1, w!("Local\\swiftbox.Owner.v1"));
             if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-                AllowSetForegroundWindow(ASFW_ANY);
-                SetEvent(event);
+                if !quiet {
+                    AllowSetForegroundWindow(ASFW_ANY);
+                    SetEvent(event);
+                }
                 return false;
             }
             let event = event as usize;
@@ -79,6 +82,96 @@ mod win {
             });
             true
         }
+    }
+
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// Where Windows keeps the user's choices from Task Manager and Settings.
+    const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    const NAME: &str = "swiftbox";
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    fn check(status: WIN32_ERROR) -> Result<()> {
+        match status {
+            ERROR_SUCCESS => Ok(()),
+            _ => Err(Error::new("Windows did not save the setting.")),
+        }
+    }
+
+    /// Writes text below HKEY_CURRENT_USER and creates the key if needed.
+    pub fn set_registry(key: &str, name: &str, value: &str) -> Result<()> {
+        let value = wide(value);
+        let size = size_of_val(&value[..]) as u32;
+        // SAFETY: all strings end with a zero and the size matches the buffer.
+        check(unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                wide(key).as_ptr(),
+                wide(name).as_ptr(),
+                REG_SZ,
+                value.as_ptr().cast(),
+                size,
+            )
+        })
+    }
+
+    fn delete_registry(key: &str, name: &str) -> Result<()> {
+        // SAFETY: both strings end with a zero.
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr()) } {
+            ERROR_FILE_NOT_FOUND => Ok(()),
+            status => check(status),
+        }
+    }
+
+    fn read_registry(key: &str, name: &str, kind: REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
+        let mut data = vec![0u8; 4096];
+        let mut size = data.len() as u32;
+        // SAFETY: the strings end with a zero and the size matches the buffer.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                wide(key).as_ptr(),
+                wide(name).as_ptr(),
+                kind,
+                null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        data.truncate(size as usize);
+        (status == ERROR_SUCCESS).then_some(data)
+    }
+
+    fn startup_command() -> Result<String> {
+        let exe = std::env::current_exe().map_err(|e| Error::new(e.to_string()))?;
+        Ok(format!("\"{}\" {}", exe.display(), crate::TRAY_ARGUMENT))
+    }
+
+    /// Whether Windows starts this exe at sign-in. Also off if it was disabled in Task Manager.
+    pub fn startup() -> bool {
+        let Ok(command) = startup_command() else { return false };
+        let expected: Vec<u8> = wide(&command).into_iter().flat_map(u16::to_le_bytes).collect();
+        // The first byte is odd for disabled entries.
+        let disabled = read_registry(APPROVED, NAME, RRF_RT_REG_BINARY)
+            .is_some_and(|state| state.first().is_some_and(|b| b & 1 == 1));
+        !disabled && read_registry(RUN, NAME, RRF_RT_REG_SZ) == Some(expected)
+    }
+
+    pub fn set_startup(on: bool) -> Result<()> {
+        if !on {
+            return delete_registry(RUN, NAME);
+        }
+        set_registry(RUN, NAME, &startup_command()?)?;
+        delete_registry(APPROVED, NAME)
+    }
+
+    /// Keeps a window off the screen while it already draws as if it were visible.
+    pub fn cloak(window: isize, cloaked: bool) {
+        let value: BOOL = cloaked.into();
+        // SAFETY: Windows checks the handle and reads four bytes.
+        unsafe { DwmSetWindowAttribute(window as HWND, DWMWA_CLOAK as u32, (&raw const value).cast(), 4) };
     }
 
     /// The pipe AWESOM-O 3000 listens on for this user and session.
@@ -187,7 +280,13 @@ mod dev {
     pub fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
         Ok(data.into())
     }
-    pub fn single_instance(_show: impl Fn() + Send + 'static) -> bool {
+    pub fn startup() -> bool {
+        false
+    }
+    pub fn set_startup(_on: bool) -> Result<()> {
+        Err(crate::error::Error::new("It needs Windows."))
+    }
+    pub fn single_instance(_quiet: bool, _show: impl Fn() + Send + 'static) -> bool {
         true
     }
     pub fn companion_pipe() -> Option<String> {

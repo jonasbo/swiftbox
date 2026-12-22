@@ -54,6 +54,7 @@ const handlers = {
   rows(message) {
     mail = message;
     renderList();
+    refreshDomains();
   },
   settings(message) {
     settings = message;
@@ -65,8 +66,21 @@ const handlers = {
     $("older").disabled = busy;
     $("updated").textContent =
       typeof updated === "number" ? "Updated " + time.format(updated) : updated ?? "";
+    refreshDomains();
+  },
+  undo({ subject }) {
+    $("undo").hidden = subject == null;
+    if (subject != null) $("undoText").textContent = `Deleted “${titleOf({ subject })}”`;
+  },
+  search({ text }) {
+    $("search").value = text;
   },
   reader: renderReader,
+  unsubscribe({ offer }) {
+    $("unsubscribe").hidden = !offer;
+    $("unsubscribe").disabled = false;
+    $("unsubscribe").textContent = "Unsubscribe";
+  },
   async ask({ ask, title, text, ok }) {
     call("answer", { ask, ok: await confirm(title, text, ok) });
   },
@@ -105,11 +119,11 @@ function rowNode(m) {
     el("span", { className: "date small dim" }, dateOf(m)),
     el("span", { className: "title" }, titleOf(m)),
     el("div", { className: "meta" },
-      m.seen ? null : el("span", { className: "badge" }, "Unread"),
       el("span", { className: "account small dim" }, accountOf(m)),
       m.spam ? spamBadge() : null),
     remove);
   node.setAttribute("role", "option");
+  if (!m.seen) node.setAttribute("aria-description", "Unread");
   node.onclick = () => select(m);
   return node;
 }
@@ -180,6 +194,40 @@ $("list").onkeydown = event => {
   }
 };
 
+function undo() {
+  if ($("undo").hidden) return;
+  $("list").focus();
+  act("undo");
+}
+
+let searching = false;
+
+/** Searches for what the box says. While one search runs, only the latest text waits. */
+async function search() {
+  $("list").scrollTop = 0;
+  if (searching) return;
+  searching = true;
+  for (let sent = null; sent !== $("search").value;) {
+    sent = $("search").value;
+    await act("search", { text: sent });
+  }
+  searching = false;
+}
+
+$("search").oninput = search;
+$("search").onkeydown = event => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    $("search").value = "";
+    search();
+    $("list").focus();
+  } else if (event.key === "ArrowDown" || event.key === "Enter") {
+    event.preventDefault();
+    $("list").focus();
+    if (!current() && mail.rows.length) select(mail.rows[0]);
+  }
+};
+
 // The reader.
 
 let shown = "";
@@ -192,7 +240,7 @@ function renderPane() {
   const key = m ? keyOf(m) : "";
   if (key !== shown) {
     shown = key;
-    for (const id of ["images", "fullText", "files", "frame"]) $(id).hidden = true;
+    for (const id of ["images", "fullText", "files", "frame", "unsubscribe"]) $(id).hidden = true;
     $("frame").removeAttribute("src");
     $("loading").textContent = "Opening message…";
     if ($("fileMenu").matches(":popover-open")) $("fileMenu").hidePopover();
@@ -202,14 +250,16 @@ function renderPane() {
     $("from").textContent = labelOf(m) + (m.address && m.address !== labelOf(m) ? `  <${m.address}>` : "");
     const date = m.time == null ? "Date unavailable" : full.format(m.time);
     $("details").replaceChildren(...(m.spam ? [spamBadge()] : []), `${accountOf(m)}   ·   ${date}`);
-    $("block").disabled = !m.address;
+    $("block").disabled = !m.domain;
     return;
   }
   const none = !settings.accounts.length;
+  const missing = !none && !mail.rows.length && $("search").value.trim();
   $("connect").hidden = !none;
-  $("intro").textContent = none ? "Your mail in one place" : mail.rows.length ? "Select a message" : "No messages yet";
+  $("intro").textContent = none ? "Your mail in one place" : mail.rows.length ? "Select a message" : missing ? "No matches" : "No messages yet";
   $("hint").textContent = none ? "Connect Outlook, Gmail or Purelymail to read your inbox and spam together."
-    : mail.rows.length ? "Choose a message from the list to read it here." : "New messages will appear here.";
+    : mail.rows.length ? "Choose a message from the list to read it here." : missing ? mail.more ? "Load older mail to search further back." : "No sender or subject contains these words."
+    : "New messages will appear here.";
 }
 
 function renderReader(message) {
@@ -318,24 +368,72 @@ function button(text, run) {
   return node;
 }
 
-$("block").onclick = () => {
+const plural = (count, one, many = one + "s") => `${count.toLocaleString()} ${count === 1 ? one : many}`;
+const olderThan = days => days ? `older than ${plural(days, "day")}` : "";
+
+/** An optional age in days. Empty means any age. */
+function ageField(text) {
+  const input = el("input", { type: "number", min: 1, max: 36500, step: 1, placeholder: "Any" });
+  return {
+    input,
+    node: el("label", { className: "age" }, text, input, "days"),
+    days: () => input.value ? Math.trunc(+input.value) : 0,
+    valid: () => input.reportValidity(),
+  };
+}
+
+/** What to know before trashing everything from these domains. */
+function cautions(domains) {
+  const shared = domains.filter(d => d.caution === "shared").map(d => d.domain);
+  const own = domains.filter(d => d.caution === "own").map(d => d.domain);
+  return [
+    shared.length ? paragraph(`${shared.join(", ")} ${shared.length === 1 ? "is a mail service" : "are mail services"} that many people use. This trashes mail from everyone there, including people you know.`, "warning") : null,
+    own.length ? paragraph(`You use ${own.join(", ")} yourself. This also trashes mail from others at your own domain.`, "warning") : null,
+  ];
+}
+
+$("block").onclick = async () => {
   const m = current();
   const account = m && settings.accounts.find(a => a.key === m.owner);
-  if (!account || !m.address) return;
+  if (!account || !m.domain) return;
+  let found;
+  try { found = await call("domains", { owner: "", days: 0 }); }
+  catch (error) { return notice("Something went wrong", error.message); }
+  const domain = found.domains.find(d => d.domain === m.domain) ?? { domain: m.domain, count: 0, senders: 0 };
   const all = checkbox("All connected accounts, including future accounts", !account.demo);
   const names = settings.accounts.filter(a => !a.demo).map(a => a.email).join("\n");
+  const age = ageField("Only mail older than");
   dialog({
-    title: "Always trash this sender?",
+    title: "Always trash this domain?",
     ok: "Always trash",
     content: [
-      paragraph(m.address, "strong selectable"),
-      paragraph("Move existing and future messages from this exact address in Inbox and Spam to trash. A sender address can be forged."),
+      paragraph(domain.domain, "strong selectable"),
+      paragraph("Move existing and future messages from every address at this domain and its subdomains, in Inbox and Spam, to trash. A sender address can be forged."),
+      domain.count ? paragraph(`Loaded now: ${plural(domain.count, "message")} from ${plural(domain.senders, "address", "addresses")}`, "dim") : null,
+      ...cautions([domain]),
+      age.node,
       account.demo ? paragraph("Sample mailbox only") : all.node,
       account.demo ? null : paragraph(names, "dim"),
       paragraph("Current account · " + account.email),
-    ],
-    submit: () => call("addRule", { all: all.input.checked && !account.demo }),
+    ].filter(Boolean),
+    submit: () => call("clean", {
+      domains: [domain.domain], owner: all.input.checked && !account.demo ? "" : account.key, days: age.days(), always: true,
+    }),
   });
+};
+
+$("unsubscribe").onclick = async () => {
+  const from = shown;
+  $("unsubscribe").disabled = true;
+  try {
+    if (await call("unsubscribe") && from === shown) {
+      $("unsubscribe").textContent = "Unsubscribed";
+      return;
+    }
+  } catch (error) {
+    notice("Unable to unsubscribe", error.message);
+  }
+  if (from === shown) $("unsubscribe").disabled = false;
 };
 
 $("readAll").onclick = async () => {
@@ -349,6 +447,166 @@ $("readAll").onclick = async () => {
     "Mark as read")) act("readAll");
 };
 
+// Cleaning up the inbox.
+
+let refreshDomains = () => {};
+
+function openInbox() {
+  $("menu").hidePopover();
+  const summary = el("span", { className: "dim" });
+  const filter = el("input", { type: "search", placeholder: "Find a domain or address", "aria-label": "Find a domain or address" });
+  const account = el("select", { "aria-label": "Account" }, el("option", { value: "" }, "All accounts"),
+    ...settings.accounts.map(a => el("option", { value: a.key }, a.email)));
+  const age = ageField("Older than");
+  const everything = checkbox("Select all", false);
+  everything.node.title = "Leaves out your own domain and mail services that many people share";
+  const always = checkbox("Also trash future mail from these domains", false);
+  const progress = el("div", { className: "small dim", role: "status" });
+  const list = el("div", { className: "entries" });
+  const chosen = new Set();
+  const lines = new Map();
+  let state = { domains: [], unknown: 0 };
+  let loading = false;
+  let again = false;
+
+  const visible = () => {
+    const term = filter.value.trim().toLowerCase();
+    return state.domains.filter(d => !term || (d.domain + "\n" + d.top.join("\n")).toLowerCase().includes(term));
+  };
+  const selected = () => state.domains.filter(d => d.count && chosen.has(d.domain));
+  // Domains that need a second thought are only ever selected one by one.
+  const selectable = () => visible().filter(d => d.count && !d.caution);
+
+  function line(d) {
+    const box = checkbox("", false);
+    box.input.setAttribute("aria-label", d.domain);
+    box.input.onchange = () => {
+      if (box.input.checked) chosen.add(d.domain); else chosen.delete(d.domain);
+      renderChoice();
+    };
+    const senders = el("div", { className: "small dim" });
+    const count = el("span", { className: "dim" });
+    const badge = d.caution ? el("span", { className: "badge spam" }, d.caution === "shared" ? "Shared by many people" : "Your domain") : null;
+    const node = el("label", { className: "entry" },
+      box.input, el("div", {}, el("div", { className: "strong" }, d.domain, " ", badge), senders), count);
+    return { node, input: box.input, senders, count };
+  }
+
+  function render() {
+    const found = visible();
+    let at = list.firstChild;
+    const wanted = new Set(found.map(d => d.domain));
+    for (const [name, { node }] of lines) if (!wanted.has(name)) {
+      if (node === at) at = at.nextSibling;
+      node.remove();
+    }
+    list.querySelector("p")?.remove();
+    if (at?.tagName === "P") at = null;
+    for (const d of found) {
+      let entry = lines.get(d.domain);
+      if (!entry) lines.set(d.domain, entry = line(d));
+      const more = d.senders - d.top.length;
+      entry.senders.textContent = d.top.join(", ") + (more > 0 ? ` and ${more} more` : "");
+      entry.count.textContent = d.count ? plural(d.count, "message") + (d.unread ? ` · ${d.unread.toLocaleString()} unread` : "") : "Moving to trash…";
+      entry.input.disabled = !d.count;
+      if (entry.node === at) at = at.nextSibling;
+      else list.insertBefore(entry.node, at);
+    }
+    const total = state.domains.reduce((sum, d) => sum + d.count, 0);
+    summary.textContent = `${plural(total, "message")} · ${plural(state.domains.length, "domain")}`;
+    if (!found.length) list.append(el("p", { className: "dim" },
+      state.domains.length ? "No matching domains" : state.running ? "Counting your mail…" : "Nothing to clean up here"));
+    progress.textContent = [
+      state.running ? "Still loading mail from the server. Counts may grow." : state.complete ? "" : "Not all mail could be loaded, so counts may be too low. See the status bar for details.",
+      state.unknown ? `${plural(state.unknown, "message")} without a clear sender can’t be grouped.` : "",
+    ].filter(Boolean).join(" ");
+    renderChoice();
+  }
+
+  function renderChoice() {
+    for (const [name, { input }] of lines) input.checked = !input.disabled && chosen.has(name);
+    const count = selected().reduce((sum, d) => sum + d.count, 0);
+    const all = selectable();
+    everything.input.checked = all.length > 0 && all.every(d => chosen.has(d.domain));
+    everything.input.disabled = !all.length;
+    move.disabled = !count;
+    move.textContent = count ? `Trash ${plural(count, "message")}` : "Trash selected";
+  }
+
+  const move = button("Trash selected", async () => {
+    const domains = selected();
+    if (!domains.length || !age.valid()) return;
+    const [days, owner, lasting] = [age.days(), account.value, always.input.checked];
+    const count = domains.reduce((sum, d) => sum + d.count, 0);
+    const names = domains.map(d => `${d.domain} · ${plural(d.count, "message")}`).join("\n");
+    const where = owner ? account.selectedOptions[0].textContent : "all connected accounts";
+    const accepted = await dialog({
+      title: `Trash ${state.complete ? "" : "at least "}${plural(count, "message")}?`,
+      ok: "Move to trash",
+      content: [
+        paragraph(`Move all mail ${olderThan(days)} from ${domains.length === 1 ? "this domain" : "these domains"} to trash, in Inbox and Spam of ${where}. This happens on the server, so it affects your other devices.`.replace("  ", " ")),
+        ...cautions(domains),
+        lasting ? paragraph(`Future mail from ${domains.length === 1 ? "this domain" : "these domains"} goes to trash too${days ? `, once it is ${olderThan(days)}` : ""}.`, "strong") : null,
+        paragraph(names, "selectable"),
+        paragraph("You can restore messages from the trash in your mail service until it empties them.", "small dim"),
+      ].filter(Boolean),
+      submit: () => call("clean", { domains: domains.map(d => d.domain), owner, days, always: lasting }),
+    });
+    if (!accepted) return;
+    chosen.clear();
+    always.input.checked = false;
+    refreshDomains();
+  });
+  move.className = "primary";
+
+  // One request at a time, and at most one per second while mail is loading.
+  refreshDomains = async () => {
+    if (loading) { again = true; return; }
+    loading = true;
+    try {
+      const asked = [account.value, age.days()].join();
+      const result = await call("domains", { owner: account.value, days: age.days() });
+      if (asked === [account.value, age.days()].join()) { state = result; render(); }
+      else again = true;
+    } catch (error) {
+      progress.textContent = error.message;
+    }
+    setTimeout(() => {
+      loading = false;
+      if (again) { again = false; refreshDomains(); }
+    }, 1000);
+  };
+  // A changed view must not wait, and must not keep counts of the old one selected.
+  const change = () => {
+    if (!age.valid()) return;
+    chosen.clear();
+    loading = false;
+    refreshDomains();
+  };
+  account.onchange = age.input.onchange = change;
+  filter.oninput = render;
+  everything.input.onchange = () => {
+    for (const d of selectable()) if (everything.input.checked) chosen.add(d.domain); else chosen.delete(d.domain);
+    renderChoice();
+  };
+
+  render();
+  call("count", { on: true }).then(() => refreshDomains());
+  dialog({
+    title: "Clean up inbox",
+    aside: summary,
+    wide: true,
+    content: [
+      el("div", { className: "filters" }, filter, account, age.node),
+      list, progress,
+      el("div", { className: "choice" }, el("div", {}, everything.node, always.node), move),
+    ],
+  }).then(() => {
+    refreshDomains = () => {};
+    call("count", { on: false });
+  });
+}
+
 // Automatic cleanup.
 
 let renderRules = () => {};
@@ -356,21 +614,28 @@ let renderRules = () => {};
 function openCleanup() {
   $("menu").hidePopover();
   const summary = el("span", { className: "dim" });
-  const filter = el("input", { placeholder: "Find a sender or account", "aria-label": "Find a sender or account" });
-  const list = el("div", { id: "rules" });
+  const filter = el("input", { placeholder: "Find a domain or account", "aria-label": "Find a domain or account" });
+  const list = el("div", { className: "entries" });
+  const older = el("div", { className: "entry" });
   renderRules = () => {
     const term = filter.value.trim().toLowerCase();
     const rules = settings.rules;
     const found = rules.filter(r => (r.address + "\n" + r.account).toLowerCase().includes(term));
     summary.textContent = term ? `${found.length} of ${rules.length}` : rules.length === 1 ? "1 rule" : `${rules.length} rules`;
+    const exact = rules.filter(r => r.exact && !r.caution);
+    older.hidden = !exact.length;
+    older.replaceChildren(
+      paragraph(`${plural(exact.length, "older rule")} ${exact.length === 1 ? "matches" : "match"} one exact address instead of a domain.`),
+      button("Switch to domains", () => widenRules(exact)));
     list.replaceChildren(...found.map(rule => el("div", { className: "entry" },
       el("div", {},
         el("div", { className: "strong selectable" }, rule.address),
-        el("div", { className: "small dim" }, rule.account)),
+        el("div", { className: "small dim" },
+          [rule.account, rule.exact ? "This address only" : "", olderThan(rule.days)].filter(Boolean).join(" · "))),
       el("span", { className: "dim" }, `${rule.count.toLocaleString()} removed`),
       button("Remove rule", () => act("removeRule", { key: rule.key })))));
     if (!found.length) list.append(el("p", { className: "dim" },
-      rules.length ? "No matching rules" : "Open a message and choose “Always trash sender” to add your first rule."));
+      rules.length ? "No matching rules" : "Open a message and choose “Always trash domain” to add your first rule."));
   };
   filter.oninput = () => renderRules();
   renderRules();
@@ -378,8 +643,21 @@ function openCleanup() {
     title: "Automatic cleanup",
     aside: summary,
     wide: true,
-    content: [filter, list, paragraph("Rules move exact matches to trash while swiftbox is running. Removing a rule stops future cleanup. Restore previous messages from trash in your mail service.", "small dim")],
+    content: [filter, older, list, paragraph("Rules move all mail from a domain and its subdomains to trash while swiftbox is running. Removing a rule stops future cleanup. Restore previous messages from trash in your mail service.", "small dim")],
   }).then(() => { renderRules = () => {}; });
+}
+
+/** Rules of older versions name one address. Shows what a whole domain adds before switching. */
+async function widenRules(rules) {
+  let found;
+  try { found = await call("domains", { owner: "", days: 0 }); }
+  catch (error) { return notice("Something went wrong", error.message); }
+  const counts = new Map(found.domains.map(d => [d.domain, d.count]));
+  const names = [...new Set(rules.map(r => r.domain))].sort()
+    .map(name => `${name} · ${plural(counts.get(name) ?? 0, "more message")} loaded now`).join("\n");
+  if (await confirm("Switch to whole domains?",
+    `These rules will trash existing and future mail from every address at these domains. Rules for shared mail services such as gmail.com keep their exact address.\n\n${names}`,
+    "Switch")) act("widenRules", { keys: rules.map(r => r.key) });
 }
 
 // Settings.
@@ -400,6 +678,7 @@ function applySettings() {
   setBadge(settings.badge);
   if (!resizing) setListWidth(settings.listWidth);
   const count = settings.accounts.length;
+  $("searchBox").hidden = !count;
   $("count").textContent = count === 1 ? "1 account" : count + " accounts";
   renderList();
   renderRules();
@@ -413,12 +692,19 @@ function openSettings() {
   const theme = el("select", {}, ...["System", "Light", "Dark"].map(name => el("option", {}, name)));
   theme.selectedIndex = settings.theme;
   theme.onchange = () => act("theme", { value: theme.selectedIndex });
-  const color = button("Unread badge color", pickColor);
-  color.append(el("span", { className: "badge" }, "Unread"));
+  const color = button("Unread color", pickColor);
+  color.append(el("span", { className: "unread-title" }, "Unread"));
   const tray = checkbox("Check mail every 5 minutes when minimized", settings.tray);
   tray.input.onchange = () => act("tray", { value: tray.input.checked });
   const robot = checkbox("Notify AWESOM-O of new inbox mail", settings.awesomo);
   robot.input.onchange = () => act("awesomo", { value: robot.input.checked });
+  const alerts = checkbox("Show a Windows notification for new inbox mail", settings.notify);
+  alerts.input.onchange = () => act("notify", { value: alerts.input.checked });
+  const startup = checkbox("Start with Windows, in the notification area", settings.startup);
+  startup.input.onchange = () => call("startup", { value: startup.input.checked }).catch(error => {
+    startup.input.checked = settings.startup;
+    notice("Something went wrong", error.message);
+  });
   const accounts = el("div", { style: "display: contents" });
   renderAccounts = () => accounts.replaceChildren(...settings.accounts.flatMap(a => [
     el("div", { className: "entry" }, el("div", {}, a.email, el("div", { className: "small dim" }, a.kind)),
@@ -430,7 +716,7 @@ function openSettings() {
     title: "Settings",
     cancel: "Done",
     content: [
-      el("label", {}, "Theme", theme), color, tray.node, robot.node,
+      el("label", {}, "Theme", theme), color, startup.node, tray.node, alerts.node, robot.node,
       paragraph("Accounts", "strong"), accounts,
       ...Object.entries(connect).map(([, { label, run }]) => button(label, run)),
       el("details", {}, el("summary", {}, "OAuth app setup"),
@@ -442,12 +728,12 @@ function openSettings() {
 }
 
 async function pickColor() {
-  const input = el("input", { type: "color", value: hex(settings.badge), "aria-label": "Badge color" });
+  const input = el("input", { type: "color", value: hex(settings.badge), "aria-label": "Unread color" });
   const value = () => parseInt(input.value.slice(1), 16);
   input.oninput = () => setBadge(value());
   const reset = button("Reset to blue", () => { input.value = "#1264c5"; setBadge(value()); });
-  const preview = el("div", {}, el("span", { className: "badge" }, "Unread"));
-  if (!await dialog({ title: "Unread badge color", ok: "Save", content: [input, preview, reset], submit: () => call("badge", { value: value() }) }))
+  const preview = el("div", { className: "unread-title" }, "Unread mail title");
+  if (!await dialog({ title: "Unread color", ok: "Save", content: [input, preview, reset], submit: () => call("badge", { value: value() }) }))
     setBadge(settings.badge);
 }
 
@@ -624,11 +910,13 @@ for (const [menu, opener] of [["menu", "menuButton"], ["fileMenu", "files"]]) {
   });
 }
 
+$("undoButton").onclick = undo;
 $("refreshButton").onclick = () => act("refresh");
 $("older").onclick = () => act("more");
 $("delete").onclick = () => { const m = current(); if (m) trash(m); };
 $("images").onclick = () => whileDisabled($("images"), "Unable to load images", "images");
 $("fullText").onclick = () => whileDisabled($("fullText"), "Unable to load message", "fullText");
+$("inboxItem").onclick = openInbox;
 $("cleanupItem").onclick = openCleanup;
 $("settingsItem").onclick = openSettings;
 $("sample").onclick = () => act("sample");
@@ -638,7 +926,21 @@ document.addEventListener("keydown", event => {
   if (event.key === "F5") {
     event.preventDefault();
     act("refresh");
+  } else if (event.ctrlKey && !event.shiftKey && !event.altKey && !document.querySelector("dialog")) {
+    const key = event.key.toLowerCase();
+    if (key === "f" && !$("searchBox").hidden) {
+      event.preventDefault();
+      $("search").select();
+    } else if (key === "z" && !event.target.matches("input")) {
+      event.preventDefault();
+      undo();
+    }
   }
 });
 
-act("ready");
+// The window stays off the screen until the first list is drawn.
+const frame = () => new Promise(resolve => {
+  requestAnimationFrame(resolve);
+  setTimeout(resolve, 100);
+});
+act("ready").then(frame).then(frame).then(() => call("drawn"));

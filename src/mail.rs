@@ -1,5 +1,6 @@
 //! The mail model. Field names on disk match the original app, so its cache can be imported.
 
+use crate::domain;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -22,15 +23,18 @@ pub struct Account {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Rule {
+    /// The sender's domain. Rules of older versions hold one full address instead.
     pub address: String,
     /// An account key, or `*` for every account except the sample.
     pub scope: String,
     pub count: u64,
+    /// Only mail older than this many days. Zero means all mail.
+    pub days: u32,
 }
 
 impl Rule {
     pub fn new(address: &str, scope: &str) -> Self {
-        Self { address: address.into(), scope: scope.into(), count: 0 }
+        Self { address: address.into(), scope: scope.into(), ..Default::default() }
     }
     pub fn key(&self) -> String {
         format!("{}|{}", self.scope, self.address)
@@ -38,9 +42,38 @@ impl Rule {
     pub fn applies(&self, a: &Account) -> bool {
         self.scope == a.key || self.scope == "*" && !a.demo
     }
-    pub fn matches(&self, a: &Account, m: &Mail) -> bool {
-        self.applies(a) && a.key == m.owner && !self.address.is_empty() && m.address == self.address
+    /// Whether the rule is about this sender.
+    pub fn covers(&self, address: &str) -> bool {
+        if self.is_exact() {
+            return address == self.address;
+        }
+        !self.address.is_empty() && address.ends_with(&self.address) && domain::of(address) == self.address
     }
+    pub fn is_exact(&self) -> bool {
+        self.address.contains('@')
+    }
+    /// The newest time that is old enough for this rule.
+    pub fn cutoff(&self) -> Option<i64> {
+        cutoff(self.days)
+    }
+    pub fn matches(&self, a: &Account, m: &Mail) -> bool {
+        self.applies(a)
+            && a.key == m.owner
+            && self.covers(&m.address)
+            // Undated mail may be new, so only rules without an age match it.
+            && self.cutoff().is_none_or(|t| m.time > UNKNOWN_TIME && m.time <= t)
+    }
+    /// Whether this rule makes `other` pointless.
+    pub fn replaces(&self, other: &Rule) -> bool {
+        (self.scope == other.scope || self.scope == "*")
+            && self.days <= other.days
+            && (self.address == other.address || self.covers(&other.address))
+    }
+}
+
+/// The newest time that is more than `days` old, or `None` without an age limit.
+pub fn cutoff(days: u32) -> Option<i64> {
+    (days > 0).then(|| chrono::Utc::now().timestamp_millis() - i64::from(days) * 86_400_000)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -111,6 +144,17 @@ pub struct Preview {
     pub files: Vec<FileRef>,
     /// Only a snippet: the full text comes bundled with other files.
     pub partial: bool,
+    pub unsubscribe: Option<Unsubscribe>,
+    /// Previews cached by older versions never looked for a way to unsubscribe.
+    pub list_checked: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Unsubscribe {
+    pub url: String,
+    /// The sender accepts a single request, without a web page.
+    pub one_click: bool,
 }
 
 /// Parses a From header that names exactly one mailbox into (display name, address).
@@ -353,6 +397,41 @@ mod tests {
         let all = Rule::new(FROM, "*");
         assert!(!Rule::new(FROM, "a").applies(&b) && all.applies(&b));
         assert!(!all.applies(&Account { demo: true, ..a }));
+    }
+
+    #[test]
+    fn rules_cover_a_whole_domain_but_no_lookalikes() {
+        let rule = Rule::new("example.org", "*");
+        for sender in [FROM, "Deals+1@example.org", "x@news.example.org"] {
+            assert!(rule.covers(sender), "{sender}");
+        }
+        for sender in ["x@notexample.org", "x@example.org.invalid", "x@example.com", "example.org", ""] {
+            assert!(!rule.covers(sender), "{sender}");
+        }
+        assert!(!Rule::new("", "*").covers("") && !Rule::new("", "*").covers(FROM));
+        // Rules of older versions stay as narrow as they were.
+        let exact = Rule::new(FROM, "*");
+        assert!(exact.covers(FROM) && !exact.covers("deals@example.org"));
+        assert!(rule.replaces(&exact) && !exact.replaces(&rule));
+        assert!(
+            rule.replaces(&Rule::new("example.org", "a")) && !Rule::new("example.org", "a").replaces(&rule)
+        );
+        assert!(!Rule { days: 30, ..rule }.replaces(&exact));
+    }
+
+    #[test]
+    fn rules_can_wait_until_mail_is_old() {
+        let a = Account { key: "a".into(), ..Default::default() };
+        let rule = Rule { days: 30, ..Rule::new("example.org", "*") };
+        let aged = |days: i64| Mail {
+            owner: "a".into(),
+            address: FROM.into(),
+            time: chrono::Utc::now().timestamp_millis() - days * 86_400_000,
+            ..Default::default()
+        };
+        assert!(rule.matches(&a, &aged(31)) && !rule.matches(&a, &aged(29)));
+        assert!(!rule.matches(&a, &Mail { time: UNKNOWN_TIME, ..aged(0) }), "undated");
+        assert!(Rule { days: 0, ..rule }.matches(&a, &aged(0)));
     }
 
     #[test]

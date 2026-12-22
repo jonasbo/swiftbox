@@ -5,8 +5,10 @@ use crate::{
     mail::{Account, FileRef, Mail, Preview, UNKNOWN_TIME, charset, decode_base64, sender},
     remote::SyncHooks,
     store::Store,
+    unsubscribe,
 };
 use futures_util::{StreamExt, TryStreamExt, stream};
+use parking_lot::Mutex;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -21,6 +23,9 @@ const GRAPH: &str = "https://graph.microsoft.com/v1.0/me/";
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/";
 const FIELDS: &str =
     "id,subject,from,receivedDateTime,sentDateTime,createdDateTime,parentFolderId,isDraft,isRead";
+
+/// Outlook allows four requests at once for each mailbox.
+const PARALLEL: usize = 4;
 
 pub static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -44,6 +49,8 @@ pub struct WebMailbox {
     token: String,
     /// IDs of the Outlook inbox and junk folders.
     folders: OnceCell<(String, String)>,
+    /// Where the last Gmail sync ended, and the IDs that changed since.
+    history: Mutex<Option<(String, HashSet<String>)>>,
     #[cfg(test)]
     pub fake: Option<Fake>,
 }
@@ -82,6 +89,7 @@ impl WebMailbox {
             account,
             token,
             folders: OnceCell::new(),
+            history: Mutex::default(),
             #[cfg(test)]
             fake: None,
         }
@@ -111,8 +119,9 @@ impl WebMailbox {
             }
             let response = request.send().await?;
             let status = response.status().as_u16();
-            // Only reads are repeated. A write may have succeeded despite the error.
-            if attempt < 3 && body.is_none() && (status == 429 || status >= 500) {
+            // A write may have succeeded despite a server error, so only reads are repeated.
+            // Too many requests (429) means that nothing was done.
+            if attempt < 3 && (status == 429 || status >= 500 && body.is_none()) {
                 let wait = response
                     .headers()
                     .get("Retry-After")
@@ -152,6 +161,39 @@ impl WebMailbox {
         };
         self.send(Method::POST, &format!("{}/{action}", message(id)), Some(body)).await?;
         Ok(())
+    }
+
+    /// Like `check`, for a group of cached messages.
+    pub async fn check_all(&self, mails: &[Mail]) -> Result<Vec<Option<Mail>>> {
+        let changed = if self.account.google { self.changed_since_sync().await? } else { None };
+        stream::iter(mails.to_vec())
+            .map(|m| {
+                // Nothing happened to this message since the sync that saved it.
+                let same = changed.as_ref().is_some_and(|ids| !ids.contains(&m.id));
+                async move { if same { Ok(Some(m)) } else { self.check(&m.id).await } }
+            })
+            .buffered(PARALLEL)
+            .try_collect()
+            .await
+    }
+
+    pub async fn trash_all(&self, ids: &[String]) -> Result<()> {
+        if self.account.google {
+            let body = json!({"ids": ids, "addLabelIds": ["TRASH"]});
+            self.send(Method::POST, "messages/batchModify", Some(body)).await?;
+            return Ok(());
+        }
+        stream::iter(ids.to_vec())
+            .map(|id| async move {
+                match self.trash(&id).await {
+                    // Moved or deleted elsewhere since the check.
+                    Err(Error::Http(404)) => Ok(()),
+                    result => result,
+                }
+            })
+            .buffer_unordered(PARALLEL)
+            .try_collect()
+            .await
     }
 
     pub async fn mark_read(&self, id: &str) -> Result<()> {
@@ -307,7 +349,7 @@ impl WebMailbox {
     async fn outlook_body(&self, id_: &str) -> Result<Preview> {
         let msg = self
             .get(&format!(
-                "{}?$select=body&$expand=attachments($select=id,name,size,isInline,contentType)",
+                "{}?$select=body,internetMessageHeaders&$expand=attachments($select=id,name,size,isInline,contentType)",
                 message(id_)
             ))
             .await?;
@@ -337,6 +379,8 @@ impl WebMailbox {
             html: text(body, "contentType").eq_ignore_ascii_case("html"),
             files,
             partial: false,
+            unsubscribe: list_headers(&msg["internetMessageHeaders"]),
+            list_checked: true,
         })
     }
 
@@ -423,11 +467,39 @@ impl WebMailbox {
             let profile = self.get("profile").await?;
             db.put(owner, "history", text(&profile, "historyId"))?;
         }
+        *self.history.lock() = db.get(owner, "history").map(|start| (start, HashSet::new()));
         tokio::try_join!(
             self.sync_label(db, "INBOX", more, hooks),
             self.sync_label(db, "SPAM", more, hooks)
         )?;
         Ok(())
+    }
+
+    /// IDs of messages that changed after the last sync, or `None` if that is unknown.
+    async fn changed_since_sync(&self) -> Result<Option<HashSet<String>>> {
+        let Some((mut start, mut changed)) = self.history.lock().clone() else { return Ok(None) };
+        let from = start.clone();
+        let mut next = String::new();
+        loop {
+            let page = match self.get(&format!("history?startHistoryId={from}{next}")).await {
+                Err(Error::Http(404)) => return Ok(None),
+                page => page?,
+            };
+            for h in items(&page["history"]) {
+                for m in items(&h["messages"]) {
+                    changed.insert(id(m)?);
+                }
+            }
+            match page["nextPageToken"].as_str() {
+                Some(token) => next = format!("&pageToken={}", escape(token)),
+                None => {
+                    start = required(&page, "historyId")?.as_str().unwrap_or(&start).into();
+                    break;
+                }
+            }
+        }
+        *self.history.lock() = Some((start, changed.clone()));
+        Ok(Some(changed))
     }
 
     async fn gmail_history(&self, db: &Store, history: &str, hooks: &SyncHooks<'_>) -> Result<()> {
@@ -499,6 +571,7 @@ impl WebMailbox {
         let fields = escape(&format!("snippet,payload({tree})"));
         let msg = self.get(&format!("{}?format=full&fields={fields}", message(id))).await?;
         let parts = walk(required(&msg, "payload")?);
+        let unsubscribe = list_headers(&msg["payload"]["headers"]);
         let files = parts
             .iter()
             .filter(|(p, _)| {
@@ -546,6 +619,8 @@ impl WebMailbox {
                 html: p["mimeType"] == "text/html",
                 files,
                 partial: false,
+                unsubscribe,
+                list_checked: true,
             });
         }
         Ok(Preview {
@@ -554,6 +629,8 @@ impl WebMailbox {
             html: false,
             files,
             partial: !bundled && !texts.is_empty(),
+            unsubscribe,
+            list_checked: true,
         })
     }
 }
@@ -571,7 +648,16 @@ fn walk(root: &Value) -> Vec<(&Value, usize)> {
 }
 
 fn part_header<'a>(part: &'a Value, key: &str) -> &'a str {
-    items(&part["headers"])
+    header(&part["headers"], key)
+}
+
+fn list_headers(headers: &Value) -> Option<crate::mail::Unsubscribe> {
+    let [addresses, post] = unsubscribe::HEADERS.map(|key| header(headers, key));
+    unsubscribe::parse(addresses, post)
+}
+
+fn header<'a>(headers: &'a Value, key: &str) -> &'a str {
+    items(headers)
         .iter()
         .find(|h| text(h, "name").eq_ignore_ascii_case(key))
         .map(|h| text(h, "value"))
@@ -588,7 +674,6 @@ fn is_text(part: &Value) -> bool {
 mod tests {
     use super::*;
     use crate::{mail::Rule, remote::cleanup};
-    use parking_lot::Mutex;
     use std::sync::Arc;
 
     #[derive(Default)]
@@ -616,8 +701,12 @@ mod tests {
             }
             json!({"data": "YWJj"})
         } else if has("/messages/graph?") {
-            assert!(has("$select=body") && has("attachments($select=id,name,size,isInline,contentType)"));
+            assert!(
+                has("$select=body,internetMessageHeaders&")
+                    && has("attachments($select=id,name,size,isInline,contentType)")
+            );
             json!({"body": {"contentType": "html", "content": "<b>Hello</b>"},
+                "internetMessageHeaders": [{"name": "List-Unsubscribe", "value": "<https://example.org/u>"}],
                 "attachments": [{"id": "A", "name": "a.pdf", "size": 3}]})
         } else if has("/messages/gtext?") || has("/messages/bundled?") {
             let bundled = has("/bundled?");
@@ -628,7 +717,10 @@ mod tests {
             } else {
                 assert!(fields.contains("body(size,attachmentId)"));
                 let attachment = if bundled { Value::Null } else { json!("A") };
-                json!({"snippet": "preview &amp; more", "payload": {"mimeType": "multipart/mixed", "parts": [
+                json!({"snippet": "preview &amp; more", "payload": {"mimeType": "multipart/mixed",
+                    "headers": [{"name": "List-Unsubscribe", "value": "<mailto:u@example.org>, <https://example.org/u>"},
+                        {"name": "List-Unsubscribe-Post", "value": "List-Unsubscribe=One-Click"}],
+                    "parts": [
                     {"partId": "0", "mimeType": "text/plain", "body": {"size": 5}},
                     {"partId": "1", "mimeType": "application/pdf", "filename": "a.pdf",
                         "body": {"size": 3, "attachmentId": attachment}}]}})
@@ -710,6 +802,9 @@ mod tests {
         assert_eq!(o.download("graph", &html.files[0]).await.unwrap(), b"abc");
         assert_eq!(g.download("gtext", &plain.files[0]).await.unwrap(), b"abc");
         assert_eq!(log.lock().downloads, 2);
+        let list = |p: &Preview| p.unsubscribe.as_ref().map(|u| (u.url.clone(), u.one_click)).unwrap();
+        assert_eq!(list(&html), ("https://example.org/u".into(), false));
+        assert_eq!(list(&plain), ("https://example.org/u".into(), true));
         assert_eq!(g.body("incomplete", false).await, Err(Error::missing("payload")));
     }
 
@@ -756,16 +851,31 @@ mod tests {
             log.writes.clear();
         }
 
-        let rule = Rule::new("block@example.org", "*");
+        let rule = Rule::new("example.org", "*");
         db.put("rules", &rule.key(), &rule).unwrap();
         for mailbox in [&g, &o] {
             let account = mailbox.account.clone();
-            cleanup(&db, &account, &mut &*mailbox).await.unwrap();
+            cleanup(&db, &account, &[], &mut &*mailbox, &|_| {}).await.unwrap();
         }
         let writes = &log.lock().writes;
-        assert_eq!(writes.iter().filter(|w| w.contains("/trash ")).count(), 4);
+        let batch: Vec<_> = writes.iter().filter(|w| w.contains("/messages/batchModify ")).collect();
+        assert!(batch.len() == 1 && batch[0].contains("\"addLabelIds\":[\"TRASH\"]"));
+        assert!(["first", "older", "junk", "late"].iter().all(|id| batch[0].contains(id)));
         assert_eq!(writes.iter().filter(|w| w.contains("/move ") && w.contains("deleteditems")).count(), 2);
         assert_eq!((count(), db.rules()[0].count), (0, 6));
+    }
+
+    #[tokio::test]
+    async fn gmail_group_checks_ask_only_about_changed_messages() {
+        let (g, ..) = fixture();
+        let cached = |id: &str| Mail { id: id.into(), subject: "cached".into(), ..Default::default() };
+        let mails = [cached("deleted"), cached("late")];
+        // Without a sync in between, nothing is known about the cached state.
+        assert_eq!(g.check_all(&mails).await.unwrap()[0], None);
+        g.sync(&Store::memory(), false, &SyncHooks { changed: &|| {}, scan: &|| false }).await.unwrap();
+        let live = g.check_all(&mails).await.unwrap();
+        assert_eq!(live[0].as_ref().unwrap().subject, "cached");
+        assert_eq!(live[1].as_ref().unwrap().subject, "", "changed, so read again");
     }
 
     #[tokio::test]

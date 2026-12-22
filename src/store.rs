@@ -118,6 +118,11 @@ impl Store {
         self.run("DELETE FROM data WHERE owner=? AND k=?", [owner, key])
     }
 
+    /// A setting that is on until the user turns it off.
+    pub fn flag(&self, key: &str) -> bool {
+        self.get::<Option<bool>>("settings", key).flatten() != Some(false)
+    }
+
     pub fn accounts(&self) -> Vec<Account> {
         self.all("accounts")
     }
@@ -205,6 +210,33 @@ impl Store {
             .collect())
     }
 
+    /// The latest mail whose sender or subject contains every word of `text`.
+    /// SQLite ignores case only for ASCII letters, so the comparison happens here.
+    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<Mail>> {
+        let text = text.to_lowercase();
+        let words: Vec<_> = text.split_whitespace().collect();
+        if words.is_empty() {
+            return self.latest(limit);
+        }
+        let inner = self.inner.lock();
+        let mut statement = inner.db.prepare_cached("SELECT v,seen FROM mail ORDER BY t DESC,id,owner")?;
+        let mut rows = statement.query([])?;
+        let mut found = Vec::new();
+        while found.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let Ok(mail) = serde_json::from_slice::<Mail>(row.get_ref(0)?.as_blob().unwrap_or_default())
+            else {
+                continue;
+            };
+            let fields = format!("{}\n{}\n{}", mail.name, mail.address, mail.subject).to_lowercase();
+            if words.iter().all(|word| fields.contains(word)) {
+                found.push(Mail { seen: row.get(1)?, ..mail });
+            }
+        }
+        Ok(found)
+    }
+
     /// IDs and read flags of one account's cached mail whose ID starts with `prefix`.
     pub fn known(&self, owner: &str, prefix: &str) -> Result<Vec<(String, bool)>> {
         self.query(
@@ -251,20 +283,45 @@ impl Store {
         .is_ok_and(|rows| !rows.is_empty())
     }
 
-    pub fn candidates(&self, a: &Account, rule: &Rule) -> Result<Vec<String>> {
-        self.query("SELECT id FROM mail WHERE owner=? AND addr=?", [&a.key, &rule.address], |r| r.get(0))
+    /// Cached mail that a rule matches, newest first.
+    pub fn candidates(&self, a: &Account, rule: &Rule) -> Result<Vec<Mail>> {
+        let mut found = Vec::new();
+        for (address, ..) in self.senders(&a.key, None)?.iter().filter(|s| rule.covers(&s.0)) {
+            let rows =
+                self.query("SELECT v,seen FROM mail WHERE owner=? AND addr=?", [&a.key, address], |r| {
+                    Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?))
+                })?;
+            found.extend(
+                rows.into_iter()
+                    .filter_map(|(v, seen)| Some(Mail { seen, ..serde_json::from_slice(&v).ok()? }))
+                    .filter(|m| rule.matches(a, m)),
+            );
+        }
+        found.sort_by(|a, b| (b.time, &a.id).cmp(&(a.time, &b.id)));
+        Ok(found)
     }
 
-    /// New unread inbox mail since the last check, dated `since` or later.
-    pub fn has_arrivals(&self, owner: &str, since: i64) -> Result<bool> {
+    /// Every sender in one account's cached mail with its messages and unread messages,
+    /// counting only dated mail up to `cutoff` if there is one.
+    pub fn senders(&self, owner: &str, cutoff: Option<i64>) -> Result<Vec<(String, u64, u64)>> {
+        self.query(
+            "SELECT addr,count(*),sum(seen=0) FROM mail
+             WHERE owner=?1 AND (?2 IS NULL OR t<=?2 AND t>?3) GROUP BY addr",
+            params![owner, cutoff, crate::mail::UNKNOWN_TIME],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)),
+        )
+    }
+
+    /// New unread inbox mail since the last check, dated `since` or later, newest first.
+    pub fn arrivals(&self, owner: &str, since: i64) -> Result<Vec<Mail>> {
         let rows = self.query(
-            "SELECT 1 FROM arrivals a JOIN mail m ON m.owner=a.owner AND m.id=a.id
+            "SELECT m.v FROM arrivals a JOIN mail m ON m.owner=a.owner AND m.id=a.id
              WHERE a.owner=? AND m.t>=? AND m.seen=0
-             AND json_extract(CAST(m.v AS TEXT),'$.Spam')=0 LIMIT 1",
+             AND json_extract(CAST(m.v AS TEXT),'$.Spam')=0 ORDER BY m.t DESC",
             params![owner, since],
-            |_| Ok(()),
+            |r| r.get::<_, Vec<u8>>(0),
         )?;
-        Ok(!rows.is_empty())
+        Ok(rows.iter().filter_map(|v| serde_json::from_slice(v).ok()).collect())
     }
 
     pub fn clear_arrivals(&self, owner: &str) -> Result<()> {
@@ -399,6 +456,30 @@ pub mod tests {
         assert!(db.get::<Preview>("a", "preview/9").is_none());
         db.remove("a", "1").unwrap();
         assert!(db.get::<Preview>("a", "preview/1").is_none());
+    }
+
+    #[test]
+    fn search_matches_every_word_in_sender_or_subject() {
+        let db = Store::memory();
+        let add = |id: &str, name: &str, subject: &str| {
+            let (name, subject) = (name.into(), subject.into());
+            db.save(&Mail { name, subject, ..message(id, FROM) }).unwrap();
+        };
+        add("1", "Zoë Example", "ÉTÉ plans");
+        add("2", "Shop", "Summer plans");
+        add("3", "Shop", "100% off");
+        db.confirm("a", "2", false).unwrap();
+        let ids = |text, limit| -> Vec<String> {
+            db.search(text, limit).unwrap().into_iter().map(|m| m.id).collect()
+        };
+        assert_eq!(ids("PLANS", 9), ["2", "1"]);
+        assert_eq!(ids("plans", 1), ["2"]);
+        assert_eq!(ids(" zoë  été ", 9), ["1"]);
+        assert_eq!(ids("%", 9), ["3"], "no wildcards");
+        assert_eq!(ids(FROM, 9), ["3", "2", "1"]);
+        assert!(ids("shop zoë", 9).is_empty());
+        assert_eq!(ids(" ", 9).len(), 3);
+        assert!(db.search("summer", 9).unwrap()[0].seen);
     }
 
     #[test]
