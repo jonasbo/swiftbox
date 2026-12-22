@@ -6,7 +6,8 @@ permissions:
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never stop halfway through publishing a release.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   windows:
@@ -38,3 +39,43 @@ jobs:
         with:
           name: screenshots
           path: screenshots
+
+  # Publishes the exe tested above when the version in Cargo.toml has no release yet.
+  release:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a new version
+        id: check
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if grep -qxF "v$version" <<< "$tags"; then echo "v$version is already released"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+          if [ -n "$tags" ]; then echo "earlier=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@v8
+        if: steps.check.outputs.new
+        with:
+          name: swiftbox
+          path: target/release
+      - run: dotnet tool install -g vpk --version 1.2.0
+        if: steps.check.outputs.new
+      - name: Get the last release, so the update package only holds the changes
+        if: steps.check.outputs.new && steps.check.outputs.earlier
+        run: vpk download github --repoUrl https://github.com/${{ github.repository }} --token $env:GH_TOKEN --outputDir target/releases
+      - run: ./pack.ps1 ${{ steps.check.outputs.version }}
+        if: steps.check.outputs.new
+      - name: Publish
+        if: steps.check.outputs.new
+        run: >
+          vpk upload github --repoUrl https://github.com/${{ github.repository }} --token $env:GH_TOKEN
+          --outputDir target/releases --publish --tag v${{ steps.check.outputs.version }}
+          --releaseName "swiftbox ${{ steps.check.outputs.version }}" --targetCommitish ${{ github.sha }}

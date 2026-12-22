@@ -3,9 +3,10 @@
 //! The installation has a folder of its own, which is replaced by updates and deleted by the
 //! uninstaller. Mail data must never live there.
 
-/// Where installed copies look for updates. Set while building a release.
+/// Where installed copies look for updates: the files of the newest GitHub release. Any web
+/// folder with the files that vpk makes works too.
 #[cfg_attr(not(windows), allow(dead_code))]
-const FEED: Option<&str> = option_env!("SWIFTBOX_FEED");
+const FEED: &str = "https://github.com/jonasbo/swiftbox/releases/latest/download";
 
 #[cfg(windows)]
 pub use win::{apply, begin, install, version, watch};
@@ -69,8 +70,7 @@ mod win {
     /// Downloads updates now and every few hours, and reports each version once it is ready.
     pub fn watch(ready: impl Fn(String) + Send + 'static) {
         // Lets tests/windows/install.py serve its own updates.
-        let feed = std::env::var("SWIFTBOX_FEED").ok().or(super::FEED.map(Into::into));
-        let Some(feed) = feed.filter(|f| !f.is_empty()) else { return };
+        let feed = std::env::var("SWIFTBOX_FEED").unwrap_or(super::FEED.into());
         let Ok(manager) = UpdateManager::new(HttpSource::new(feed), None, None) else { return };
         thread::spawn(move || {
             loop {

@@ -6,7 +6,11 @@ One small exe, written in Rust. The interface runs in the WebView2 Runtime that 
 
 ## Get it
 
-Each [CI run](https://github.com/jonasbo/swiftbox/actions) has a `swiftbox` artifact with the exe, or [build it yourself](#build-and-test). Start `swiftbox.exe` and choose **Try sample mailbox** to look around first. The sample resets when you close the app.
+Download the `Setup.exe` from the [latest release](https://github.com/jonasbo/swiftbox/releases/latest) and run it. It installs swiftbox for your Windows user and needs no administrator. The installer is not signed, so Windows may warn about an unknown publisher: choose **More info → Run anyway**. Then choose **Try sample mailbox** to look around first. The sample resets when you close the app.
+
+swiftbox looks for a new version when it starts and every four hours, and downloads it in the background. Choose **Restart to update** at the bottom of the window, or it is installed the next time swiftbox starts. Uninstall it in Windows Settings. That keeps your accounts and cached mail in `%LOCALAPPDATA%\swiftbox`. Delete that folder to remove them too.
+
+If you used a copied `swiftbox.exe` before, exit it first. The installed app takes over its data. Turn on **Start with Windows** again. An exe that you copied or [built yourself](#build-and-test) never updates itself.
 
 ### Coming from Inbox
 
@@ -70,6 +74,7 @@ After such a check, swiftbox also sends AWESOM-O 3000 a local signal with only a
 
 - Data lives in `%LOCALAPPDATA%\swiftbox`. Credentials, rules and cached previews are encrypted for your Windows user. Senders and subjects are stored in plain text.
 - Message HTML is sanitized and shown in a frame without scripts, in an origin of its own, that can load nothing but the images you allow.
+- Update checks go to GitHub. They carry the installed version and a random number that Velopack creates for the installation, but nothing about you or your mail.
 - Removing an account deletes its local data. Revoke the provider's consent separately.
 
 ## Build and test
@@ -84,6 +89,12 @@ python tests/windows/drive.py target/release/swiftbox.exe screenshots
 ```
 
 The unit tests use in-memory databases and scripted mail servers. `drive.py` operates the real app with made-up mail in a temporary folder. Close a running swiftbox first. Set `SWIFTBOX_DATA` to use another data folder.
+
+`python tests/windows/install.py screenshots` installs, updates and uninstalls the release build. It needs [vpk](https://docs.velopack.io) and a computer where swiftbox was never used, so it normally runs in CI.
+
+### Release
+
+Raise `version` in `Cargo.toml` and merge it to `main`. When the tests pass, CI publishes that build as a GitHub release, and installed copies update to it. Without a new version nothing is published. To host updates elsewhere, change `FEED` in `src/update.rs` and the upload in `.github/workflows/ci.yml`. Installed copies only learn a new address from an update at the old one.
 
 To build in OAuth registrations, put the Microsoft application ID in `microsoft.client.txt` and Google's desktop client JSON in `google.desktop.json` beside `Cargo.toml`. Git ignores both. They can be extracted from the exe, so use only desktop app registrations.
 
@@ -100,6 +111,7 @@ To build in OAuth registrations, put the Microsoft application ID in `microsoft.
 | `src/store.rs` | SQLite cache and the import |
 | `src/reader.rs` | Message sanitizing |
 | `src/platform.rs` | Windows encryption, startup, single instance and named pipe |
+| `src/update.rs`, `pack.ps1` | Updates and the installer |
 | `ui/` | The interface |
 
 On Linux the app starts for development, with the sample mailbox only.
