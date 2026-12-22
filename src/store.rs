@@ -210,6 +210,33 @@ impl Store {
             .collect())
     }
 
+    /// The latest mail whose sender or subject contains every word of `text`.
+    /// SQLite ignores case only for ASCII letters, so the comparison happens here.
+    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<Mail>> {
+        let text = text.to_lowercase();
+        let words: Vec<_> = text.split_whitespace().collect();
+        if words.is_empty() {
+            return self.latest(limit);
+        }
+        let inner = self.inner.lock();
+        let mut statement = inner.db.prepare_cached("SELECT v,seen FROM mail ORDER BY t DESC,id,owner")?;
+        let mut rows = statement.query([])?;
+        let mut found = Vec::new();
+        while found.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let Ok(mail) = serde_json::from_slice::<Mail>(row.get_ref(0)?.as_blob().unwrap_or_default())
+            else {
+                continue;
+            };
+            let fields = format!("{}\n{}\n{}", mail.name, mail.address, mail.subject).to_lowercase();
+            if words.iter().all(|word| fields.contains(word)) {
+                found.push(Mail { seen: row.get(1)?, ..mail });
+            }
+        }
+        Ok(found)
+    }
+
     /// IDs and read flags of one account's cached mail whose ID starts with `prefix`.
     pub fn known(&self, owner: &str, prefix: &str) -> Result<Vec<(String, bool)>> {
         self.query(
@@ -404,6 +431,30 @@ pub mod tests {
         assert!(db.get::<Preview>("a", "preview/9").is_none());
         db.remove("a", "1").unwrap();
         assert!(db.get::<Preview>("a", "preview/1").is_none());
+    }
+
+    #[test]
+    fn search_matches_every_word_in_sender_or_subject() {
+        let db = Store::memory();
+        let add = |id: &str, name: &str, subject: &str| {
+            let (name, subject) = (name.into(), subject.into());
+            db.save(&Mail { name, subject, ..message(id, FROM) }).unwrap();
+        };
+        add("1", "Zoë Example", "ÉTÉ plans");
+        add("2", "Shop", "Summer plans");
+        add("3", "Shop", "100% off");
+        db.confirm("a", "2", false).unwrap();
+        let ids = |text, limit| -> Vec<String> {
+            db.search(text, limit).unwrap().into_iter().map(|m| m.id).collect()
+        };
+        assert_eq!(ids("PLANS", 9), ["2", "1"]);
+        assert_eq!(ids("plans", 1), ["2"]);
+        assert_eq!(ids(" zoë  été ", 9), ["1"]);
+        assert_eq!(ids("%", 9), ["3"], "no wildcards");
+        assert_eq!(ids(FROM, 9), ["3", "2", "1"]);
+        assert!(ids("shop zoë", 9).is_empty());
+        assert_eq!(ids(" ", 9).len(), 3);
+        assert!(db.search("summer", 9).unwrap()[0].seen);
     }
 
     #[test]

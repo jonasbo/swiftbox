@@ -73,6 +73,7 @@ body.resizing iframe { pointer-events: none }
   #menuButton { grid-column: 5 }
 }
 
+#searchBox { padding: 8px 8px 4px }
 #list { flex: 1; overflow-y: auto; padding: 4px; outline-offset: -3px }
 #older { margin: 6px }
 .row {
@@ -100,6 +101,15 @@ body.resizing iframe { pointer-events: none }
 #body { flex: 1; min-height: 0; display: grid }
 #loading { grid-area: 1 / 1; margin: auto; text-align: center }
 #frame { grid-area: 1 / 1; width: 100%; height: 100%; border: 0; border-radius: 4px }
+
+#undo {
+  position: fixed; left: 50%; bottom: 46px; translate: -50%; max-width: min(480px, 100vw - 48px); padding: 6px 6px 6px 16px;
+  display: flex; align-items: center; gap: 12px; border-radius: 8px; background: var(--text); color: var(--card); box-shadow: 0 8px 16px #00000040;
+}
+#undoText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#undoButton { font-weight: 600; color: light-dark(#60cdff, #005fb8) }
+#undoButton:hover { background: light-dark(#ffffff1f, #0000000f) }
+#undoButton:focus-visible { outline-color: currentColor }
 
 footer { display: flex; align-items: center; gap: 8px; padding: 9px 12px; min-height: 34px }
 #status { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85 }

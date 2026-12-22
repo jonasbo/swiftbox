@@ -43,8 +43,9 @@ Registrations are saved for your Windows user and reused. Replace them under **S
 
 ## Use
 
-- **F5** refreshes, the arrow keys move through the list and **Delete** moves a message to its account's trash. Restore it on the provider's website.
-- Reading and deleting show at once and are confirmed by the server afterwards. If the server refuses, the message returns to its earlier state. Closing waits for pending changes. Closing again exits immediately.
+- **F5** refreshes, the arrow keys move through the list and **Delete** moves a message to its account's trash. For eight seconds, **Undo** or **Ctrl+Z** takes it back. After that, restore it on the provider's website.
+- **Search** (**Ctrl+F**) finds downloaded mail whose sender or subject contains every word you type. **Load older mail** searches further back.
+- Reading and deleting show at once and are confirmed by the server afterwards. If the server refuses, the message returns to its earlier state. Closing carries out pending changes first, including deletions you could still undo. Closing again exits immediately.
 - After a check, unread messages among the latest 100 are cached so they open quickly. This leaves them unread on the server.
 - **Always trash sender** applies to existing and future inbox and spam messages from that exact address, in all accounts or only the current one. Aliases, dots, plus tags and the case before the @ all count as different. A From address can be forged. Manage the rules under **⋯ → Automatic cleanup**, and remove a rule there before restoring its mail.
 - **Images** stay blocked until you choose **Load images** for the open message. Remote images can tell the sender that you opened it. Embedded images are limited to about 900 KB combined.

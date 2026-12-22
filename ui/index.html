@@ -25,6 +25,7 @@
       <button class="icon" id="refreshButton" title="Refresh (F5)" aria-label="Refresh"><svg><use href="#refresh"/></svg></button>
       <button class="icon" id="menuButton" title="More options" aria-label="More options" popovertarget="menu"><svg><use href="#more"/></svg></button>
     </header>
+    <div id="searchBox" hidden><input id="search" type="search" placeholder="Search sender or subject" aria-label="Search sender or subject" title="Search (Ctrl+F)" autocomplete="off" spellcheck="false"></div>
     <div id="list" role="listbox" tabindex="0" aria-label="Messages"></div>
     <button class="subtle" id="older" hidden>Load older mail</button>
   </section>
@@ -58,6 +59,11 @@
     </article>
   </section>
 </main>
+
+<div id="undo" role="status" hidden>
+  <span id="undoText"></span>
+  <button class="subtle" id="undoButton" title="Undo (Ctrl+Z)">Undo</button>
+</div>
 
 <footer class="small">
   <span id="busy" hidden></span>

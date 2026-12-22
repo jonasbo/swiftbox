@@ -246,6 +246,18 @@ with sync_playwright() as playwright:
     # There is no sign-in, so the read flag cannot be sent and must come back.
     wait("failed read change is rolled back", lambda: page.locator(".row.unread").count() == 2)
 
+    page.keyboard.press("Control+f")
+    page.keyboard.type("PRIZE 2")
+    wait("search narrows the list", lambda: page.locator(".row").count() == 1)
+    page.screenshot(path=shots / "3-search.png")
+    page.keyboard.press("Escape")
+    wait("the whole list is back", lambda: page.locator(".row").count() == 2)
+    page.locator(".row", has_text="Prize").get_by_title("Move to trash").click()
+    wait("deleting shows at once", lambda: page.locator(".row").count() == 1)
+    page.screenshot(path=shots / "4-undo.png")
+    page.locator("#undoButton").click()
+    wait("undo brings it back", lambda: page.locator(".row").count() == 2)
+
     page.locator("#menuButton").click()
     page.locator("#settingsItem").click()
     page.locator("select").select_option("Dark")
@@ -255,12 +267,12 @@ with sync_playwright() as playwright:
     assert page.get_by_label("Windows notification").is_checked()
     startup.click()
     wait("starting with Windows is registered", lambda: startup_command() == f'"{exe}" --tray')
-    page.screenshot(path=shots / "3-settings.png")
+    page.screenshot(path=shots / "5-settings.png")
     page.get_by_role("button", name="Done").click()
     page.locator("#menuButton").click()
     page.locator("#cleanupItem").click()
     page.get_by_text("7 removed").wait_for()
-    page.screenshot(path=shots / "4-cleanup.png")
+    page.screenshot(path=shots / "6-cleanup.png")
     page.get_by_role("button", name="Close").click()
     print("Memory with window:", memory(app.pid), "MB, plus the browser", flush=True)
 
@@ -277,7 +289,7 @@ with sync_playwright() as playwright:
     window = wait("launching again reopens the window", lambda: windows_of(app.pid))[0]
     page = connect(playwright)
     wait("mail is back", lambda: page.locator(".row").count() == 2)
-    page.screenshot(path=shots / "5-reopened.png")
+    page.screenshot(path=shots / "7-reopened.png")
     user32.PostMessageW(window, 0x10, 0, 0)
     assert app.wait(20) == 0
     print("OK closing the window exits", flush=True)

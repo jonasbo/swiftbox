@@ -31,6 +31,9 @@ tokio-util = "0.7"
 url = "2"
 wry = "0.58"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 tray-icon = "0.28"
