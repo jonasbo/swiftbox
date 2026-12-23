@@ -5,7 +5,7 @@ use crate::{
     domain,
     error::{Error, Result},
     imap,
-    mail::{Account, Mail, Preview, Rule, cutoff, sender},
+    mail::{Account, Mail, Preview, Rule, cutoff, normalize, sender},
     oauth::{self, Registration},
     platform, reader,
     remote::{self, Job, Mailbox, Remote},
@@ -84,13 +84,17 @@ pub enum Command {
         owner: String,
         days: u32,
     },
+    /// How much mail one address has, and its whole domain.
+    Sender {
+        address: String,
+    },
     /// Loads all older mail while the overview is open, so its counts are complete.
     Count {
         on: bool,
     },
-    /// Trashes mail from whole domains, once or from now on.
+    /// Trashes mail from whole domains or single addresses, once or from now on.
     Clean {
-        domains: Vec<String>,
+        senders: Vec<String>,
         owner: String,
         days: u32,
         always: bool,
@@ -330,13 +334,14 @@ impl App {
             }
             Command::ReadAll => self.read_all().await,
             Command::Domains { owner, days } => return self.domains(&owner, days),
+            Command::Sender { address } => return self.sender(&address),
             Command::Count { on } => {
                 self.state.lock().counting = on;
                 if on {
                     self.refresh(false);
                 }
             }
-            Command::Clean { domains, owner, days, always } => self.clean(&domains, &owner, days, always)?,
+            Command::Clean { senders, owner, days, always } => self.clean(&senders, &owner, days, always)?,
             Command::WidenRules { keys } => self.widen_rules(&keys)?,
             Command::Unsubscribe => return self.unsubscribe().await.map(Value::Bool),
             Command::RemoveRule { key } => {
@@ -619,7 +624,7 @@ impl App {
         s.status = if !once.is_empty() {
             "Moving mail to trash…".into()
         } else if accounts.iter().any(|a| self.db.has_rules(a)) {
-            "Checking mail and scanning for blocked domains…".into()
+            "Checking mail and scanning for blocked senders…".into()
         } else {
             "Checking mail…".into()
         };
@@ -1305,9 +1310,23 @@ impl App {
         }))
     }
 
-    /// Trashes all mail from these domains, in one account or in all with an empty `owner`.
+    /// What trashing an address, or its whole domain, would move in all accounts.
+    fn sender(&self, address: &str) -> Result<Value> {
+        let mut count = 0;
+        for a in self.db.accounts() {
+            count +=
+                self.db.senders(&a.key, None)?.iter().filter(|s| s.0 == address).map(|s| s.1).sum::<u64>();
+        }
+        let mut all = self.domains("", 0)?;
+        let found = all["domains"].as_array_mut().and_then(|domains| {
+            domains.iter_mut().find(|d| d["domain"] == domain::of(address)).map(Value::take)
+        });
+        Ok(json!({"count": count, "domain": found}))
+    }
+
+    /// Trashes all mail from these domains or full addresses, in one account or in all with an empty `owner`.
     /// The page has already asked for confirmation.
-    fn clean(self: &Arc<Self>, domains: &[String], owner: &str, days: u32, always: bool) -> Result<()> {
+    fn clean(self: &Arc<Self>, senders: &[String], owner: &str, days: u32, always: bool) -> Result<()> {
         let accounts = self.db.accounts();
         let scope = match owner {
             // The sample is always the only account, and rules for all accounts skip it.
@@ -1315,9 +1334,14 @@ impl App {
             key => &accounts.iter().find(|a| a.key == key).ok_or(Error::new("Account disconnected."))?.key,
         };
         let mut rules = Vec::new();
-        for name in domains {
-            if name.is_empty() || domain::of(&format!("@{name}")) != name {
-                return Err(Error::new(format!("{name} is not a sender domain.")));
+        for name in senders {
+            let valid = if name.contains('@') {
+                normalize(name).as_ref() == Some(name)
+            } else {
+                !name.is_empty() && domain::of(&format!("@{name}")) == name
+            };
+            if !valid {
+                return Err(Error::new(format!("{name} is not a sender address or domain.")));
             }
             rules.push(Rule { days, ..Rule::new(name, scope) });
         }
@@ -1645,7 +1669,7 @@ const SAMPLE: [(&str, &str, &str, &str); 6] = [
         "Outlet Offers",
         "deals@outlet.example",
         "Last chance for 25% off",
-        "Try Always trash domain to clear both messages from this shop.",
+        "Try Always trash with the whole domain to clear both messages from this shop.",
     ),
     (
         "Rowan Bell",
@@ -1781,7 +1805,7 @@ mod tests {
             page.until(|p| p["type"] == "undo" && p["subject"] == *m.subject).await;
         }
         let domain = domain::of(&offer.address);
-        page.send(json!({"cmd": "clean", "domains": [domain], "owner": "", "days": 0, "always": false}))
+        page.send(json!({"cmd": "clean", "senders": [domain], "owner": "", "days": 0, "always": false}))
             .await;
         page.until(|p| p["text"].as_str().is_some_and(|t| t.starts_with("Moved "))).await;
         {
@@ -1868,13 +1892,31 @@ mod tests {
         page.send(json!({"cmd": "select", "owner": "demo", "id": "4"})).await;
         page.until(|m| m["document"].is_u64()).await;
         page.send(
-            json!({"cmd": "clean", "domains": ["outlet.example"], "owner": "", "days": 0, "always": true}),
+            json!({"cmd": "clean", "senders": ["outlet.example"], "owner": "", "days": 0, "always": true}),
         )
         .await;
         page.until(|m| m["type"] == "rows" && m["rows"].as_array().unwrap().len() == 4).await;
         let settings = page.until(|m| m["rules"][0]["count"] == 2).await;
         assert_eq!(settings["rules"][0]["account"], "you@example.com");
         assert_eq!(page.app.db.latest(9).unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn rule_for_one_address_keeps_the_rest_of_its_domain() {
+        let mut page = Page::new();
+        page.sample().await;
+        let found = page.app.sender("deals@outlet.example").unwrap();
+        assert_eq!((&found["count"], &found["domain"]["count"]), (&json!(1), &json!(2)));
+        page.send(
+            json!({"cmd": "clean", "senders": ["deals@outlet.example"], "owner": "", "days": 0, "always": true}),
+        )
+        .await;
+        let settings = page.until(|m| m["rules"][0]["count"] == 1).await;
+        assert_eq!(settings["rules"][0]["address"], "deals@outlet.example");
+        assert_eq!(settings["rules"][0]["exact"], true);
+        let left = page.app.db.latest(9).unwrap();
+        assert_eq!(left.len(), 5);
+        assert!(left.iter().any(|m| m.address == "weekend@news.outlet.example"));
     }
 
     #[tokio::test]
@@ -1905,7 +1947,7 @@ mod tests {
         assert_eq!(aged["domains"].as_array().unwrap().len(), 1);
         assert_eq!(aged["domains"][0]["count"], 240);
 
-        let clean = |days: u32| json!({"cmd": "clean", "domains": ["outlet.example"], "owner": "", "days": days, "always": false});
+        let clean = |days: u32| json!({"cmd": "clean", "senders": ["outlet.example"], "owner": "", "days": days, "always": false});
         page.send(clean(30)).await;
         page.until(|m| m["text"] == "Moved 240 messages to trash").await;
         assert_eq!(page.app.db.latest(999).unwrap().len(), 6);
@@ -1914,7 +1956,7 @@ mod tests {
         assert_eq!(page.app.db.latest(999).unwrap().len(), 4);
         assert!(page.app.db.rules().is_empty() && page.app.state.lock().purges.is_empty());
         assert_eq!(page.app.pending.load(SeqCst), 0);
-        for bad in ["", "example", "a@example.org", "news.example.org"] {
+        for bad in ["", "example", "@example.org", "a b@example.org", "a@Example.org", "news.example.org"] {
             let result = page.app.clean(&[bad.into()], "", 0, false);
             assert_eq!(result.is_err(), bad != "example", "{bad}");
         }
