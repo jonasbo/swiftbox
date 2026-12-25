@@ -116,6 +116,23 @@ def check_first_frame(pid):
     assert changed < 0.005, "the window appeared before it was ready"
 
 
+def tray_numbers():
+    """The numbers under which Windows remembers tray icons of the exe, one entry in Settings each."""
+    found = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\NotifyIconSettings") as icons:
+            for i in range(winreg.QueryInfoKey(icons)[0]):
+                with winreg.OpenKey(icons, winreg.EnumKey(icons, i)) as icon:
+                    try:
+                        if winreg.QueryValueEx(icon, "ExecutablePath")[0].lower().endswith(exe.name.lower()):
+                            found.append(winreg.QueryValueEx(icon, "UID")[0])
+                    except FileNotFoundError:
+                        pass
+    except FileNotFoundError:
+        pass
+    return found
+
+
 def memory(pid):
     query = f"(Get-Process -Id {pid}).PrivateMemorySize64"
     return int(subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True).stdout) >> 20
@@ -266,6 +283,13 @@ with sync_playwright() as playwright:
     window.click("Unread, Mira Chen")
     wait("messages open in the new window", lambda: message_page(playwright, PORT) and window.message())
     shot("10-reopened")
+
+    user32.ShowWindow(window.handle, 6)
+    wait("minimizing again closes the window", lambda: not windows_of(app.pid))
+    # tray_window only finds an icon with number 1.
+    wait("the icon is back with the same number", lambda: tray_window(app.pid))
+    assert subprocess.Popen([exe], env=env).wait(10) == 0
+    wait("the window opens once more", lambda: windows_of(app.pid))
     user32.PostMessageW(window.handle, 0x10, 0, 0)
     assert app.wait(20) == 0
     print("OK closing the window exits", flush=True)
@@ -278,6 +302,8 @@ assert subprocess.Popen(startup_command(), env=env).wait(10) == 0
 time.sleep(1)
 assert not windows_of(app.pid) and tray_window(app.pid)
 print("OK Windows starts it in the tray, without a window", flush=True)
+print("Tray icon numbers Windows remembers:", tray_numbers(), flush=True)
+assert len(tray_numbers()) <= 1, "Windows sees more than one tray icon"
 click_tray(tray_window(app.pid))
 wait("clicking the icon opens the window", lambda: windows_of(app.pid))
 wait("the icon goes away", lambda: not tray_window(app.pid))
