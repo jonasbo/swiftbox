@@ -413,11 +413,13 @@ fn serve(app: &App, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> 
 mod tray {
     use super::{Arc, EventLoopProxy, Message};
     use tray_icon::{
-        Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
+        Icon, TrayIcon, TrayIconAttributes, TrayIconEvent,
         menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     };
 
     pub struct Tray {
+        /// Kept and only hidden while the window is open. Windows takes an icon with another number
+        /// for a new one and forgets that the user pinned it, and tray-icon counts up with each icon.
         icon: Option<TrayIcon>,
         text: String,
     }
@@ -442,6 +444,9 @@ mod tray {
         }
 
         pub fn show(&mut self) -> Result<(), String> {
+            if let Some(icon) = &self.icon {
+                return icon.set_visible(true).map_err(|e| e.to_string());
+            }
             let build = || -> Result<TrayIcon, Box<dyn std::error::Error>> {
                 let menu = Menu::with_items(&[
                     &MenuItem::with_id("open", "Open SwiftBox", true, None),
@@ -449,19 +454,26 @@ mod tray {
                     &PredefinedMenuItem::separator(),
                     &MenuItem::with_id("exit", "Exit SwiftBox", true, None),
                 ])?;
-                Ok(TrayIconBuilder::new()
-                    .with_icon(Icon::from_resource(1, Some((32, 32)))?)
-                    .with_tooltip(&self.text)
-                    .with_menu(Box::new(menu))
-                    .with_menu_on_left_click(false)
-                    .build()?)
+                // Without an id of its own the icon would take number 2 instead of 1.
+                Ok(TrayIcon::with_id(
+                    "swiftbox",
+                    TrayIconAttributes {
+                        icon: Some(Icon::from_resource(1, Some((32, 32)))?),
+                        tooltip: Some(self.text.clone()),
+                        menu: Some(Box::new(menu)),
+                        menu_on_left_click: false,
+                        ..Default::default()
+                    },
+                )?)
             };
             self.icon = Some(build().map_err(|e| e.to_string())?);
             Ok(())
         }
 
         pub fn hide(&mut self) {
-            self.icon = None;
+            if let Some(icon) = &self.icon {
+                let _ = icon.set_visible(false);
+            }
         }
 
         pub fn tooltip(&mut self, text: String) {

@@ -161,6 +161,39 @@ def browser_processes(folder):
     return int(subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True).stdout)
 
 
+def tray_numbers():
+    """The numbers under which Windows remembers tray icons of the exe, one entry in Settings each."""
+    found = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\NotifyIconSettings") as icons:
+            for i in range(winreg.QueryInfoKey(icons)[0]):
+                with winreg.OpenKey(icons, winreg.EnumKey(icons, i)) as icon:
+                    try:
+                        if winreg.QueryValueEx(icon, "ExecutablePath")[0].lower().endswith(exe.name.lower()):
+                            found.append(winreg.QueryValueEx(icon, "UID")[0])
+                    except FileNotFoundError:
+                        pass
+    except FileNotFoundError:
+        pass
+    return found
+
+
+class IconIdentifier(ctypes.Structure):
+    _fields_ = [("size", wt.DWORD), ("window", wt.HWND), ("number", wt.UINT), ("guid", ctypes.c_byte * 16)]
+
+
+def tray_icon(pid):
+    """The window behind the tray icon of the process, if Windows knows its icon as number 1."""
+    window = None
+    while window := user32.FindWindowExW(None, wt.HWND(window), "tray_icon_app", None):
+        owner = wt.DWORD()
+        user32.GetWindowThreadProcessId(wt.HWND(window), ctypes.byref(owner))
+        if owner.value == pid:
+            icon = IconIdentifier(ctypes.sizeof(IconIdentifier), window, 1)
+            result = ctypes.windll.shell32.Shell_NotifyIconGetRect(ctypes.byref(icon), ctypes.byref(wt.RECT()))
+            return window if result >= 0 else None
+
+
 def memory(pid):
     query = f"(Get-Process -Id {pid}).PrivateMemorySize64"
     return int(subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True).stdout) >> 20
@@ -298,6 +331,7 @@ with sync_playwright() as playwright:
     wait("minimizing closes the window", lambda: not windows_of(app.pid))
     wait("the browser processes end", lambda: browser_processes(local) == 0)
     assert app.poll() is None
+    icon = wait("the tray icon is there", lambda: tray_icon(app.pid))
     print("Memory in tray:", memory(app.pid), "MB", flush=True)
 
     second = subprocess.Popen([exe], env=env)
@@ -307,6 +341,14 @@ with sync_playwright() as playwright:
     page = connect(playwright)
     wait("mail is back", lambda: page.locator(".row").count() == 2)
     page.screenshot(path=shots / "8-reopened.png")
+
+    assert icon, "no tray icon"
+    user32.ShowWindow(window, 6)
+    wait("minimizing again closes the window", lambda: not windows_of(app.pid))
+    wait("the same tray icon is back", lambda: tray_icon(app.pid) == icon)
+    assert subprocess.Popen([exe], env=env).wait(10) == 0
+    window = wait("the window opens once more", lambda: windows_of(app.pid))[0]
+    connect(playwright)
     user32.PostMessageW(window, 0x10, 0, 0)
     assert app.wait(20) == 0
     print("OK closing the window exits", flush=True)
@@ -318,6 +360,9 @@ with sync_playwright() as playwright:
     time.sleep(1)
     assert not windows_of(app.pid)
     print("OK Windows starts it in the tray, without a window", flush=True)
+    wait("the tray icon has the same number", lambda: tray_icon(app.pid))
+    print("Tray icon numbers Windows remembers:", tray_numbers(), flush=True)
+    assert len(tray_numbers()) <= 1, "Windows sees more than one tray icon"
     assert subprocess.Popen([exe], env=env).wait(10) == 0
     window = wait("launching opens the window from the tray", lambda: windows_of(app.pid))[0]
     page = connect(playwright)
