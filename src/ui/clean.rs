@@ -7,11 +7,7 @@ use super::{
     model, paragraph, rows,
 };
 use serde::Deserialize;
-use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    rc::Rc,
-    time::Duration,
-};
+use std::{collections::HashSet, rc::Rc, time::Duration};
 
 /// What `Command::Domains` answers.
 #[derive(Deserialize, Default)]
@@ -32,6 +28,14 @@ pub struct Domain {
     pub caution: Option<String>,
     /// Its most frequent addresses.
     top: Vec<String>,
+}
+
+/// What `Command::Sender` answers.
+#[derive(Deserialize)]
+pub struct Sender {
+    /// Messages from exactly this address.
+    pub count: u64,
+    pub domain: Option<Domain>,
 }
 
 #[derive(Default)]
@@ -325,8 +329,8 @@ impl Ui {
             MUTED,
         ));
         self.confirm(&title, text, "Move to trash", move |ui| {
-            let domains = domains.into_iter().map(|d| d.domain).collect();
-            ui.act(Command::Clean { domains, owner, days, always });
+            let senders = domains.into_iter().map(|d| d.domain).collect();
+            ui.act(Command::Clean { senders, owner, days, always });
             ui.state.borrow_mut().clean.chosen.clear();
             ui.window.global::<CleanData>().set_always(false);
             ui.draw_domains();
@@ -348,7 +352,7 @@ impl Ui {
             }
         });
         let ui = self.clone();
-        data.on_widen(move || ui.widen_rules());
+        data.on_widen(move |i| ui.widen_rule(i));
     }
 
     pub(super) fn draw_rules(&self) {
@@ -368,6 +372,7 @@ impl Ui {
             RuleRow {
                 address: r.address.as_str().into(),
                 details: details.join("  ·  ").into(),
+                can_widen: r.exact && r.caution.is_none(),
                 count: format!("{} removed", grouped(r.count)).into(),
             }
         });
@@ -378,44 +383,36 @@ impl Ui {
         };
         data.set_summary(summary.into());
         let empty = match rules.is_empty() {
-            true => "Open a message and choose “Always trash domain” to add your first rule.",
+            true => "Open a message and choose “Always trash” to add your first rule.",
             false => "No matching rules",
         };
         data.set_empty_text(empty.into());
-        let older = rules.iter().filter(|r| r.exact && r.caution.is_none()).count() as u64;
-        let older = match older {
-            0 => String::new(),
-            1 => "1 older rule matches one exact address instead of a domain.".into(),
-            n => format!("{n} older rules match one exact address instead of a domain."),
-        };
-        data.set_older(older.into());
         let keys = found.iter().map(|r| r.key.clone()).collect();
         s.rules = keys;
     }
 
-    /// Rules of older versions name one address. Shows what a whole domain adds before switching.
-    fn widen_rules(self: &Rc<Self>) {
-        self.call(Command::Domains { owner: String::new(), days: 0 }, |ui, result| {
-            let found: Overview = match result.and_then(|value| Ok(serde_json::from_value(value)?)) {
+    /// Turns a rule for one address into one for its domain. Shows what that adds first.
+    fn widen_rule(self: &Rc<Self>, index: i32) {
+        let Some((key, address, domain)) = ({
+            let s = self.state.borrow();
+            let key = s.rules.get(index as usize);
+            let rule = s.settings.rules.iter().find(|r| Some(&r.key) == key);
+            rule.map(|r| (r.key.clone(), r.address.clone(), r.domain.clone()))
+        }) else {
+            return;
+        };
+        self.call(Command::Sender { address }, move |ui, result| {
+            let found: Sender = match result.and_then(|value| Ok(serde_json::from_value(value)?)) {
                 Ok(found) => found,
                 Err(e) => return ui.notice("Something went wrong", &e.to_string()),
             };
-            let counts: BTreeMap<_, _> = found.domains.iter().map(|d| (d.domain.as_str(), d.count)).collect();
-            let (keys, names) = {
-                let s = ui.state.borrow();
-                let rules = || s.settings.rules.iter().filter(|r| r.exact && r.caution.is_none());
-                let names: BTreeSet<_> = rules().map(|r| r.domain.clone()).collect();
-                (rules().map(|r| r.key.clone()).collect::<Vec<_>>(), names)
-            };
-            let line = |name: &String| {
-                let count = counts.get(name.as_str()).copied().unwrap_or(0);
-                format!("{name}  ·  {} loaded now", plural(count, "more message"))
-            };
+            let count = found.domain.map_or(0, |d| d.count);
             let text = vec![
-                paragraph("These rules will trash existing and future mail from every address at these domains. Rules for shared mail services such as gmail.com keep their exact address.", NORMAL),
-                paragraph(names.iter().map(line).collect::<Vec<_>>().join("\n"), NORMAL),
+                paragraph("This rule will trash existing and future mail from every address at this domain and its subdomains.", NORMAL),
+                paragraph(format!("{domain}  ·  {} loaded now", plural(count, "more message")), NORMAL),
             ];
-            ui.confirm("Switch to whole domains?", text, "Switch", |ui| ui.act(Command::WidenRules { keys }));
+            let keys = vec![key];
+            ui.confirm("Switch to the whole domain?", text, "Switch", |ui| ui.act(Command::WidenRules { keys }));
         });
     }
 }

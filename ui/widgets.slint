@@ -209,6 +209,7 @@ export component Check inherits Rectangle {
 export component Segments inherits Rectangle {
     in property <[string]> options;
     in property <int> index;
+    in property <bool> in-modal;
     callback chosen(int);
     background: Theme.chip;
     border-radius: 7px;
@@ -218,6 +219,7 @@ export component Segments inherits Rectangle {
         spacing: 3px;
         for option[i] in root.options: Pressable {
             label: option;
+            in-modal: root.in-modal;
             accessible-checkable: true;
             accessible-checked: i == root.index;
             border-radius: 5px;
