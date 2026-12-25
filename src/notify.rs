@@ -7,6 +7,7 @@ const SINGLE: usize = 3;
 
 struct Note {
     /// The message to open on a click, if it is about one.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     mail: Option<Key>,
     title: String,
     text: String,

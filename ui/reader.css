@@ -1,7 +1,8 @@
-:root { color-scheme: light dark; --link: #086858; background: #fdfdfd; color: #222 }
-@media (prefers-color-scheme: dark) { :root { --link: #7edac7; background: #2b2b2b; color: #eee } }
-body { font: 15px/1.65 "Segoe UI", sans-serif; overflow-wrap: anywhere; margin: 16px }
+/* The colors of ui/theme.slint. */
+:root { color-scheme: light dark; --link: #1f6fd1; --line: #c3cad5; background: #fff; color: #151a23 }
+@media (prefers-color-scheme: dark) { :root { --link: #4d9bf0; --line: #3a4358; background: #131824; color: #e8ebf2 } }
+body { font: 15px/1.6 "Segoe UI", sans-serif; overflow-wrap: anywhere; margin: 20px }
 pre { white-space: pre-wrap; font: inherit; margin: 0 }
 a { color: var(--link) }
 img, table { max-width: 100% }
-blockquote { margin: 8px; padding-left: 14px; border-left: 3px solid #8ca }
+blockquote { margin: 8px; padding-left: 14px; border-left: 3px solid var(--line) }

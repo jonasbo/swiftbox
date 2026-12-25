@@ -2,13 +2,13 @@
 
 A simple and lightweight mailbox for Windows. It shows the inbox and spam of your Outlook, Gmail and Purelymail accounts in one list, and can move mail from unwanted domains to trash. It reads mail only: there is no compose, reply or send.
 
-One small exe, written in Rust. The interface runs in the WebView2 Runtime that comes with Windows 11 and current Windows 10. This is the Rust port of the C# app Inbox (Letterbox).
+One exe, written in Rust with a [Slint](https://slint.dev) interface. Only the open message is shown by the WebView2 Runtime, which comes with Windows 11 and current Windows 10. This is the Rust port of the C# app Inbox (Letterbox).
 
 ## Get it
 
 Download the `Setup.exe` from the [latest release](https://github.com/jonasbo/swiftbox/releases/latest) and run it. It installs swiftbox for your Windows user and needs no administrator. The installer is not signed, so Windows may warn about an unknown publisher: choose **More info → Run anyway**. Then choose **Try sample mailbox** to look around first. The sample resets when you close the app.
 
-swiftbox looks for a new version when it starts and every four hours, and downloads it in the background. Choose **Restart to update** at the bottom of the window, or it is installed the next time swiftbox starts. Uninstall it in Windows Settings. That keeps your accounts and cached mail in `%LOCALAPPDATA%\swiftbox`. Delete that folder to remove them too.
+swiftbox looks for a new version when it starts and every four hours, and downloads it in the background. Choose **Restart to update** at the top of the window, or it is installed the next time swiftbox starts. Uninstall it in Windows Settings. That keeps your accounts and cached mail in `%LOCALAPPDATA%\swiftbox`. Delete that folder to remove them too.
 
 If you used a copied `swiftbox.exe` before, exit it first. The installed app takes over its data. Turn on **Start with Windows** again. An exe that you copied or [built yourself](#build-and-test) never updates itself.
 
@@ -18,7 +18,7 @@ The first start copies your accounts, cleanup rules, settings and cached mail fr
 
 ## Connect mail
 
-Choose a provider on the welcome screen or in **⋯ → Settings**.
+Choose a provider on the welcome screen or in **Settings**.
 
 ### Gmail or Purelymail via IMAP
 
@@ -51,18 +51,18 @@ Registrations are saved for your Windows user and reused. Replace them under **S
 - **Search** (**Ctrl+F**) finds downloaded mail whose sender or subject contains every word you type. **Load older mail** searches further back.
 - Reading and deleting show at once and are confirmed by the server afterwards. If the server refuses, the message returns to its earlier state. Closing carries out pending changes first, including deletions you could still undo. Closing again exits immediately.
 - After a check, unread messages among the latest 100 are cached so they open quickly. This leaves them unread on the server.
-- **⋯ → Clean up inbox** counts all inbox and spam mail on the server by sender domain. Select domains to move all their mail to trash at once, optionally only mail older than a number of days. The first count of a large mailbox takes a while. **Also trash future mail** adds a rule for each selected domain.
-- **Always trash domain** applies to existing and future inbox and spam messages from every address at the sender's domain and its subdomains, in all accounts or only the current one, optionally once they are older than a number of days. A From address can be forged. Manage the rules under **⋯ → Automatic cleanup**, and remove a rule there before restoring its mail.
+- **Clean up** counts all inbox and spam mail on the server by sender domain. Select domains to move all their mail to trash at once, optionally only mail older than a number of days. The first count of a large mailbox takes a while. **Also trash future mail from these domains** adds a rule for each selected domain.
+- **Always trash domain** applies to existing and future inbox and spam messages from every address at the sender's domain and its subdomains, in all accounts or only the current one, optionally once they are older than a number of days. A From address can be forged. Manage the rules under **Auto trash**, and remove a rule there before restoring its mail.
 - swiftbox warns before it trashes a domain that many people share, such as gmail.com, or your own domain.
-- Rules from earlier versions match one exact address and stay that way until you choose **Switch to domains** under Automatic cleanup.
+- Rules from earlier versions match one exact address and stay that way until you choose **Switch to domains** there.
 - **Unsubscribe** appears for mailing lists that offer it, but not in spam. After you confirm, swiftbox sends the sender's server a single request without cookies, or opens the sender's page in your browser if the list needs one. The sender learns that your address is in use. Lists that only accept an email have no button.
 - **Images** stay blocked until you choose **Load images** for the open message. Remote images can tell the sender that you opened it. Embedded images are limited to about 900 KB combined.
 - **Links** show their full address and ask before opening your browser. Only https links open.
-- The **paperclip** lists attachments and saves them. Files that could run commands ask first. That is not a malware scan.
+- **Attachments** are listed above the message. Click one to save it. Files that could run commands ask first. That is not a malware scan.
 
 ### In the background
 
-Minimizing moves swiftbox to the notification area. The window and its browser processes end, and mail is checked every five minutes instead of every minute. Double-click the icon or start swiftbox.exe again to reopen. Right-click for **Check now** and **Exit swiftbox**. Closing the window exits the app. Turn this off in Settings to minimize normally.
+Minimizing moves swiftbox to the notification area. The window closes, its browser processes end, and mail is checked every five minutes instead of every minute. Click the icon or start swiftbox.exe again to reopen. Right-click for **Check now** and **Exit SwiftBox**. Closing the window exits the app. Turn this off in Settings to minimize normally.
 
 **Settings → Start with Windows** opens swiftbox in the notification area when you sign in. It is off at first. Turn it on again after moving the exe.
 
@@ -73,7 +73,7 @@ After such a check, swiftbox also sends AWESOM-O 3000 a local signal with only a
 ## Privacy
 
 - Data lives in `%LOCALAPPDATA%\swiftbox`. Credentials, rules and cached previews are encrypted for your Windows user. Senders and subjects are stored in plain text.
-- Message HTML is sanitized and shown in a frame without scripts, in an origin of its own, that can load nothing but the images you allow.
+- Message HTML is sanitized and shown in a web view without scripts, in an origin of its own, that can load nothing but the images you allow.
 - Update checks go to GitHub. They carry the installed version and a random number that Velopack creates for the installation, but nothing about you or your mail.
 - Removing an account deletes its local data. Revoke the provider's consent separately.
 
@@ -84,11 +84,11 @@ Needs Windows x64 and a current stable Rust with the MSVC build tools.
 ```powershell
 cargo test
 cargo build --release
-pip install playwright pillow
+pip install playwright pillow pywinauto
 python tests/windows/drive.py target/release/swiftbox.exe screenshots
 ```
 
-The unit tests use in-memory databases and scripted mail servers. `drive.py` operates the real app with made-up mail in a temporary folder. Close a running swiftbox first. Set `SWIFTBOX_DATA` to use another data folder.
+The unit tests use in-memory databases and scripted mail servers. `drive.py` operates the real app with made-up mail in a temporary folder. It uses the mouse and keyboard, so leave them alone while it runs. Close a running swiftbox first. Set `SWIFTBOX_DATA` to use another data folder.
 
 `python tests/windows/install.py screenshots` installs, updates and uninstalls the release build. It needs [vpk](https://docs.velopack.io) and a computer where swiftbox was never used, so it normally runs in CI.
 
@@ -100,7 +100,9 @@ To build in OAuth registrations, put the Microsoft application ID in `microsoft.
 
 | File | Purpose |
 |---|---|
-| `src/main.rs` | Window, WebView2 and tray |
+| `src/main.rs` | Startup |
+| `src/ui.rs`, `src/ui/` | Window, screens, dialogs and tray |
+| `src/webview.rs` | WebView2 for the open message |
 | `src/app.rs` | App state and every action |
 | `src/remote.rs` | Sync, cleanup and the AWESOM-O signal |
 | `src/web.rs`, `src/imap.rs` | Microsoft Graph and Gmail, IMAP |
@@ -110,8 +112,10 @@ To build in OAuth registrations, put the Microsoft application ID in `microsoft.
 | `src/unsubscribe.rs` | Leaving mailing lists |
 | `src/store.rs` | SQLite cache and the import |
 | `src/reader.rs` | Message sanitizing |
-| `src/platform.rs` | Windows encryption, startup, single instance and named pipe |
+| `src/platform.rs` | Windows encryption, startup, single instance, window events and named pipe |
 | `src/update.rs`, `pack.ps1` | Updates and the installer |
-| `ui/` | The interface |
+| `ui/` | The interface in Slint. `theme.slint` holds the colors and icons |
 
-On Linux the app starts for development, with the sample mailbox only.
+On Linux the app starts for development, with the sample mailbox only. It shows messages as plain text there.
+
+The interface is made with [Slint](https://slint.dev), under its royalty-free license.

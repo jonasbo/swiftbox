@@ -1,0 +1,460 @@
+// The building blocks of every screen, in the style of meritax.
+import { Theme, Icons } from "theme.slint";
+import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
+
+export global Ui {
+    // While a dialog is open, everything behind it is disabled.
+    in-out property <bool> modal;
+    // Keyboard focus asks the page to scroll an item into view.
+    in-out property <int> reveal-seq;
+    in-out property <length> reveal-y;
+    in-out property <length> reveal-height;
+    public function reveal(y: length, height: length) {
+        reveal-y = y;
+        reveal-height = height;
+        reveal-seq += 1;
+    }
+}
+
+export component Label inherits Text {
+    color: Theme.text;
+    font-size: Theme.font;
+    vertical-alignment: center;
+}
+
+export component Muted inherits Label {
+    color: Theme.muted;
+    font-size: Theme.small;
+}
+
+// Text that can be selected and copied.
+export component Selectable inherits TextInput {
+    read-only: true;
+    single-line: false;
+    wrap: word-wrap;
+    color: Theme.text;
+    font-size: Theme.font;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+export component Icon inherits Path {
+    width: 16px;
+    height: self.width;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: Theme.text;
+    stroke-width: 1.5px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// A clickable area that also works with the keyboard (Tab, Enter, Space).
+export component Pressable inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> in-modal;
+    in property <color> ring: Theme.accent;
+    out property <bool> hover: touch.has-hover && active;
+    out property <bool> focused: focus.has-focus;
+    property <bool> active: enabled && (in-modal || !Ui.modal);
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: active;
+    accessible-action-default => { if (active) { clicked(); } }
+    forward-focus: focus;
+
+    focus := FocusScope {
+        enabled: root.active;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+        changed has-focus => {
+            if (self.has-focus) { Ui.reveal(root.absolute-position.y, root.height); }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.active;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    @children
+    Rectangle {
+        border-width: root.focused ? 2px : 0px;
+        border-color: root.ring;
+        border-radius: root.border-radius;
+    }
+}
+
+export component Button inherits Pressable {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> primary;
+    in property <bool> flat;
+    in property <length> pad: 12px;
+    in property <color> text-color: primary ? Theme.on-accent : Theme.text;
+    label: text;
+    // an accent ring would not show on the accent background
+    ring: primary ? Theme.text : Theme.accent;
+    height: 30px;
+    min-width: self.preferred-width;
+    border-radius: 6px;
+    background: primary ? Theme.accent : self.hover ? Theme.chip : flat ? transparent : Theme.card;
+    border-width: flat ? 0px : 1px;
+    border-color: primary ? Theme.accent : self.hover ? Theme.line-strong : Theme.line;
+    opacity: self.enabled ? 1 : 0.5;
+    HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 7px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { commands: root.icon; stroke: root.text-color; width: 15px; }
+        }
+        Label {
+            text: root.text;
+            font-size: 13px;
+            color: root.text-color;
+        }
+    }
+}
+
+export component IconButton inherits Pressable {
+    in property <string> icon;
+    in property <color> ink: self.hover ? Theme.text : Theme.muted;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: self.hover ? Theme.chip : transparent;
+    Icon {
+        commands: root.icon;
+        stroke: root.ink;
+    }
+}
+
+// Shows what it is told and reports clicks, so it can never disagree with what is stored.
+export component Check inherits Rectangle {
+    in property <string> text;
+    in property <string> label: text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <bool> in-modal;
+    property <bool> active: enabled && (in-modal || !Ui.modal);
+    callback toggled(bool);
+    function flip() { root.toggled(!root.checked); }
+
+    min-height: max(20px, row.preferred-height);
+    vertical-stretch: 0;
+    accessible-role: checkbox;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-enabled: active;
+    accessible-action-default => { if (active) { flip(); } }
+    forward-focus: focus;
+    focus := FocusScope {
+        enabled: root.active;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.flip(); return accept; }
+            reject
+        }
+        changed has-focus => {
+            if (self.has-focus) { Ui.reveal(root.absolute-position.y, root.height); }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.active;
+        mouse-cursor: pointer;
+        clicked => { root.flip(); }
+    }
+    row := HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 5px;
+                border-width: focus.has-focus ? 2px : root.checked ? 0px : 1px;
+                border-color: focus.has-focus ? Theme.text : touch.has-hover ? Theme.muted : Theme.line-strong;
+                background: root.checked ? Theme.accent : Theme.card;
+                opacity: root.enabled ? 1 : 0.5;
+                if root.checked: Icon {
+                    width: 13px;
+                    commands: Icons.check;
+                    stroke: Theme.on-accent;
+                    stroke-width: 2px;
+                }
+            }
+        }
+        if root.text != "": Label {
+            text: root.text;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+    }
+}
+
+// One choice out of a few, side by side.
+export component Segments inherits Rectangle {
+    in property <[string]> options;
+    in property <int> index;
+    callback chosen(int);
+    background: Theme.chip;
+    border-radius: 7px;
+    height: 34px;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for option[i] in root.options: Pressable {
+            label: option;
+            accessible-checkable: true;
+            accessible-checked: i == root.index;
+            border-radius: 5px;
+            background: i == root.index ? Theme.card : transparent;
+            horizontal-stretch: 1;
+            clicked => { root.chosen(i); }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                Label {
+                    text: option;
+                    font-size: 13px;
+                    font-weight: i == root.index ? 600 : 400;
+                    color: i == root.index ? Theme.accent : Theme.text;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// Text that opens a web page.
+export component Link inherits Pressable {
+    in property <string> text;
+    label: text;
+    border-radius: 4px;
+    height: 20px;
+    HorizontalLayout {
+        alignment: start;
+        Label {
+            text: root.text;
+            color: Theme.accent;
+            font-size: 13px;
+        }
+    }
+}
+
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> warning;
+    background: warning ? Theme.warn-soft : Theme.chip;
+    border-radius: self.height / 2;
+    height: 18px;
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        Label {
+            text: root.text;
+            font-size: 11px;
+            color: root.warning ? Theme.warn : Theme.muted;
+        }
+    }
+}
+
+// The initials of a sender.
+export component Avatar inherits Rectangle {
+    in property <string> initials;
+    in property <bool> strong;
+    width: 36px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: strong ? Theme.accent-soft : Theme.chip;
+    Label {
+        text: root.initials;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.strong ? Theme.accent : Theme.muted;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+}
+
+export component Line inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+export component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <color> outline: Theme.line;
+    background: Theme.card;
+    border-color: outline;
+    border-width: 1px;
+    border-radius: 10px;
+    VerticalLayout {
+        padding: 1px;
+        if root.title != "": HorizontalLayout {
+            vertical-stretch: 0;
+            padding: 12px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 12px;
+            Label {
+                text: root.title;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            Muted {
+                text: root.note;
+                horizontal-alignment: right;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+        if root.title != "": Line { }
+        @children
+    }
+}
+
+// The scrolling body of a screen.
+export component Page inherits ScrollView {
+    out property <length> pad: 20px;
+    // whether two columns of cards fit
+    out property <bool> wide: self.visible-width - 2 * pad >= 860px;
+    property <int> seq: Ui.reveal-seq;
+    changed seq => {
+        if (Ui.modal) { return; }
+        if (Ui.reveal-y < self.absolute-position.y) {
+            self.content-y = min(0px, self.content-y + self.absolute-position.y - Ui.reveal-y + 8px);
+        } else if (Ui.reveal-y + Ui.reveal-height > self.absolute-position.y + self.visible-height) {
+            self.content-y -= Ui.reveal-y + Ui.reveal-height - self.absolute-position.y - self.visible-height + 8px;
+        }
+    }
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, body.preferred-height);
+    body := VerticalLayout {
+        width: root.visible-width;
+        padding: root.pad;
+        padding-bottom: 28px;
+        spacing: 16px;
+        alignment: start;
+        @children
+    }
+}
+
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    spacing: 4px;
+    horizontal-stretch: 1;
+    Muted { text: root.label; }
+    @children
+}
+
+export component TextField inherits Field {
+    in-out property <string> text <=> input.text;
+    in property <bool> enabled <=> input.enabled;
+    in property <string> placeholder <=> input.placeholder-text;
+    in property <InputType> input-type <=> input.input-type;
+    callback edited();
+    callback accepted();
+    forward-focus: input;
+    input := LineEdit {
+        changed has-focus => {
+            if (self.has-focus) { Ui.reveal(self.absolute-position.y, self.height); }
+        }
+        accessible-label: root.label;
+        edited => { root.edited(); }
+        accepted => { root.accepted(); }
+    }
+}
+
+export component SearchField inherits LineEdit {
+    in property <string> label;
+    placeholder-text: label;
+    accessible-label: label;
+    callback left();
+    key-pressed(event) => {
+        if (event.text == Key.Escape) {
+            if (self.text != "") {
+                self.text = "";
+                self.edited("");
+            }
+            root.left();
+            return accept;
+        }
+        reject
+    }
+}
+
+export component ErrorText inherits Label {
+    color: Theme.neg;
+    wrap: word-wrap;
+}
+
+export component WarningBox inherits Rectangle {
+    in property <string> text;
+    background: Theme.warn-soft;
+    border-radius: 6px;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            Icon { commands: Icons.warning; stroke: Theme.warn; }
+        }
+        Label {
+            text: root.text;
+            font-size: 13px;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// Shown in the middle of an empty list or card.
+export component Empty inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> text;
+    alignment: center;
+    spacing: 6px;
+    padding: 24px;
+    if root.icon != "": HorizontalLayout {
+        alignment: center;
+        padding-bottom: 8px;
+        Rectangle {
+            width: 52px;
+            height: 52px;
+            border-radius: 26px;
+            background: Theme.chip;
+            Icon { width: 24px; commands: root.icon; stroke: Theme.muted; }
+        }
+    }
+    if root.title != "": Label {
+        text: root.title;
+        font-size: 16px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    Label {
+        text: root.text;
+        color: Theme.muted;
+        font-size: 13px;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}

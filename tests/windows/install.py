@@ -16,7 +16,7 @@ import time
 import winreg
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from window import Window
 
 shots = Path(sys.argv[1]).resolve()
 shots.mkdir(parents=True, exist_ok=True)
@@ -35,7 +35,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=releases))
 threading.Thread(target=server.serve_forever, daemon=True).start()
-env = {**os.environ, "SWIFTBOX_DEBUG_PORT": "9334", "SWIFTBOX_FEED": f"http://127.0.0.1:{server.server_port}"}
+env = {**os.environ, "SWIFTBOX_FEED": f"http://127.0.0.1:{server.server_port}"}
 
 
 def wait(what, check, seconds=60):
@@ -76,47 +76,30 @@ def startup_command():
         return None
 
 
-def connect(playwright):
-    def attempt():
-        try:
-            browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:9334")
-            return next((p for c in browser.contexts for p in c.pages if "swiftbox" in p.url), None)
-        except Exception:
-            return None
-    page = wait("page is running", attempt)
-    page.set_default_timeout(20000)
-    return page
-
-
 pack("90.0.0")
 subprocess.run([next(releases.glob("*Setup.exe")), "--silent"], check=True, timeout=120)
 wait("the app is installed", lambda: installed("90.0.0") and exe.exists())
 assert not data.exists(), "installing must not touch the data folder"
 
-with sync_playwright() as playwright:
-    pack("90.0.1")
-    app = subprocess.Popen([exe], env=env)
-    page = connect(playwright)
-    page.locator("#menuButton").click()
-    page.locator("#settingsItem").click()
-    page.get_by_text("SwiftBox 90.0.0").wait_for()
-    page.get_by_label("Start with Windows").click()
-    wait("starting with Windows is registered", lambda: startup_command() == f'"{exe}" --tray')
-    page.get_by_role("button", name="Done").click()
-    page.locator("#update").wait_for(timeout=60000)
-    page.screenshot(path=shots / "update.png")
-    page.locator("#update").click()
-    wait("the app closes for the update", lambda: app.poll() is not None)
-    wait("the update is installed", lambda: installed("90.0.1"))
-    wait("the new version opens", processes)
-    page = connect(playwright)
-    page.locator("#menuButton").click()
-    page.locator("#settingsItem").click()
-    page.get_by_text("SwiftBox 90.0.1").wait_for()
-    assert page.get_by_label("Start with Windows").is_checked()
-    print("OK starting with Windows survives the update", flush=True)
-    subprocess.run(["taskkill", "/F", "/IM", "swiftbox.exe"], check=True)
-    wait("the app has ended", lambda: not processes())
+pack("90.0.1")
+app = subprocess.Popen([exe], env=env)
+window = Window(app.pid)
+window.click("Settings")
+wait("the version is shown", lambda: window.text("SwiftBox 90.0.0"))
+window.click("Start with Windows")
+wait("starting with Windows is registered", lambda: startup_command() == f'"{exe}" --tray')
+wait("the update is offered", lambda: window.find("Restart to update"))
+window.picture().save(shots / "update.png")
+window.click("Restart to update")
+wait("the app closes for the update", lambda: app.poll() is not None)
+wait("the update is installed", lambda: installed("90.0.1"))
+window = Window(int(wait("the new version opens", processes)[0]))
+window.click("Settings")
+wait("the new version is shown", lambda: window.text("SwiftBox 90.0.1"))
+assert window.checked("Start with Windows")
+print("OK starting with Windows survives the update", flush=True)
+subprocess.run(["taskkill", "/F", "/IM", "swiftbox.exe"], check=True)
+wait("the app has ended", lambda: not processes())
 
 pack("90.0.2")
 # Exactly what Windows runs at sign-in.
