@@ -1,10 +1,12 @@
 import { Theme, Icons } from "theme.slint";
-import { Label, Muted, Button, Line, Card, Empty, SearchField, WarningBox, Ui } from "widgets.slint";
+import { Label, Muted, Button, Line, Card, Empty, SearchField, Ui } from "widgets.slint";
 import { ListView } from "std-widgets.slint";
 
 export struct RuleRow {
     address: string,
     details: string,
+    // a rule for one address that could cover its domain
+    can-widen: bool,
     count: string,
 }
 
@@ -12,29 +14,15 @@ export global RulesData {
     in-out property <string> filter;
     in-out property <string> summary;
     in-out property <string> empty-text;
-    // about rules that match one address only
-    in-out property <string> older;
     in-out property <[RuleRow]> rows;
     callback filter-edited();
     callback remove(int);
-    callback widen();
+    callback widen(int);
 }
 
 export component RulesScreen inherits VerticalLayout {
     padding: 20px;
     spacing: 16px;
-    if RulesData.older != "": Card {
-        vertical-stretch: 0;
-        HorizontalLayout {
-            padding: 12px;
-            spacing: 16px;
-            WarningBox { text: RulesData.older; horizontal-stretch: 1; }
-            VerticalLayout {
-                alignment: center;
-                Button { text: "Switch to domains"; clicked => { RulesData.widen(); } }
-            }
-        }
-    }
     Card {
         vertical-stretch: 1;
         title: "Always trash";
@@ -45,7 +33,7 @@ export component RulesScreen inherits VerticalLayout {
                 padding-left: 16px;
                 padding-right: 16px;
                 SearchField {
-                    label: "Find a domain or account";
+                    label: "Find a domain, address or account";
                     enabled: !Ui.modal;
                     text <=> RulesData.filter;
                     edited => { RulesData.filter-edited(); }
@@ -70,6 +58,14 @@ export component RulesScreen inherits VerticalLayout {
                                 Muted { text: row.details; overflow: elide; min-width: 0px; }
                             }
                             Label { text: row.count; color: Theme.muted; font-size: 13px; }
+                            if row.can-widen: VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: "Use whole domain";
+                                    label: "Use whole domain for " + row.address;
+                                    clicked => { RulesData.widen(i); }
+                                }
+                            }
                             VerticalLayout {
                                 alignment: center;
                                 Button {
@@ -88,7 +84,7 @@ export component RulesScreen inherits VerticalLayout {
     }
     Muted {
         vertical-stretch: 0;
-        text: "Rules move all mail from a domain and its subdomains to trash while SwiftBox is running. Removing a rule stops future cleanup. Restore previous messages from trash in your mail service.";
+        text: "Rules move all mail from a domain and its subdomains, or from one address, to trash while SwiftBox is running. Removing a rule stops future cleanup. Restore previous messages from trash in your mail service.";
         wrap: word-wrap;
     }
 }

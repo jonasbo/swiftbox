@@ -194,7 +194,7 @@ pub struct Ui {
     opening: Cell<bool>,
     /// Counts sign-ins and forms, so a late result of a cancelled one can be told apart.
     form: Cell<u64>,
-    /// The account of the message that "Always trash domain" was opened for.
+    /// The account of the message that "Always trash" was opened for.
     form_owner: RefCell<Option<String>>,
 }
 

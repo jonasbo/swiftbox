@@ -1,5 +1,5 @@
 import { Theme, Icons } from "theme.slint";
-import { Label, Muted, Selectable, Button, Check, Link, Line, Card, TextField, WarningBox, ErrorText, Ui } from "widgets.slint";
+import { Label, Muted, Selectable, Button, Check, Link, Line, Card, Segments, TextField, WarningBox, ErrorText, Ui } from "widgets.slint";
 import { ScrollView } from "std-widgets.slint";
 
 export struct Paragraph {
@@ -38,10 +38,15 @@ export global FormData {
     in-out property <string> client;
     in-out property <string> picked;
 
-    // always trash a domain
+    // always trash a domain or one address
+    in-out property <bool> whole-domain: true;
     in-out property <string> domain;
-    in-out property <string> loaded;
+    in-out property <string> address;
+    in-out property <string> domain-loaded;
+    in-out property <string> address-loaded;
+    // about the whole domain
     in-out property <[string]> cautions;
+    in-out property <bool> own-address;
     in-out property <string> age;
     in-out property <bool> demo;
     in-out property <bool> everywhere;
@@ -270,12 +275,34 @@ component GoogleDialog inherits FormModal {
 }
 
 component BlockDialog inherits FormModal {
-    title: "Always trash this domain?";
+    property <string> loaded: FormData.whole-domain ? FormData.domain-loaded : FormData.address-loaded;
+    title: "Always trash the domain or one address?";
     ok: "Always trash";
-    Selectable { text: FormData.domain; font-size: 16px; font-weight: 600; }
-    Note { text: "Move existing and future messages from every address at this domain and its subdomains, in Inbox and Spam, to trash. A sender address can be forged."; }
-    if FormData.loaded != "": Muted { text: FormData.loaded; }
-    for caution in FormData.cautions: WarningBox { text: caution; }
+    Segments {
+        in-modal: true;
+        options: ["Whole domain", "This address only"];
+        index: FormData.whole-domain ? 0 : 1;
+        chosen(i) => { FormData.whole-domain = i == 0; }
+    }
+    Selectable {
+        text: FormData.whole-domain ? FormData.domain : FormData.address;
+        font-size: 16px;
+        font-weight: 600;
+    }
+    Note {
+        text: (FormData.whole-domain
+            ? "Move existing and future messages from every address at this domain and its subdomains, in Inbox and Spam, to trash."
+            : "Move existing and future messages from exactly this address, in Inbox and Spam, to trash. Other addresses at " + FormData.domain + " stay.")
+            + " A sender address can be forged.";
+    }
+    if root.loaded != "": Muted { text: root.loaded; }
+    if FormData.whole-domain && FormData.cautions.length > 0: VerticalLayout {
+        spacing: 12px;
+        for caution in FormData.cautions: WarningBox { text: caution; }
+    }
+    if !FormData.whole-domain && FormData.own-address: WarningBox {
+        text: "This is your own address. Messages you send to yourself will also be trashed.";
+    }
     TextField {
         label: "Only mail older than this many days";
         placeholder: "Any age";

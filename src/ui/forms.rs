@@ -1,9 +1,9 @@
-//! The dialogs with something to fill in: connecting accounts and trashing a domain.
+//! The dialogs with something to fill in: connecting accounts and trashing a sender.
 
 use super::{
     Command, ComponentHandle, ConnectData, Form, FormData, ModelRc, NORMAL, SettingsData, SharedString,
     Timer, Ui,
-    clean::{Overview, cautions},
+    clean::{Sender, cautions},
     format::{days, plural},
     model, paragraph,
 };
@@ -108,8 +108,9 @@ impl Ui {
                     if owner.is_none() && !everywhere {
                         return self.close_form();
                     }
+                    let sender = if data.get_whole_domain() { data.get_domain() } else { data.get_address() };
                     Command::Clean {
-                        domains: vec![data.get_domain().into()],
+                        senders: vec![sender.into()],
                         owner: owner.unwrap_or_default(),
                         days,
                         always: true,
@@ -148,22 +149,23 @@ impl Ui {
         }
     }
 
-    // Trashing a domain.
+    // Trashing a sender.
 
     fn current_owner(&self) -> Option<String> {
         self.form_owner.borrow().clone()
     }
 
     pub(super) fn open_block(self: &Rc<Self>) {
-        let Some((owner, domain)) = ({
+        let Some((owner, address, domain)) = ({
             let s = self.state.borrow();
             let open = s.mail.iter().find(|m| s.current.as_ref() == Some(&m.key()));
-            open.filter(|m| !m.domain.is_empty()).map(|m| (m.owner.clone(), m.domain.clone()))
+            open.filter(|m| !m.domain.is_empty())
+                .map(|m| (m.owner.clone(), m.address.clone(), m.domain.clone()))
         }) else {
             return;
         };
-        self.call(Command::Domains { owner: String::new(), days: 0 }, move |ui, result| {
-            let found: Overview = match result.and_then(|value| Ok(serde_json::from_value(value)?)) {
+        self.call(Command::Sender { address: address.clone() }, move |ui, result| {
+            let found: Sender = match result.and_then(|value| Ok(serde_json::from_value(value)?)) {
                 Ok(found) => found,
                 Err(e) => return ui.notice("Something went wrong", &e.to_string()),
             };
@@ -171,7 +173,7 @@ impl Ui {
             if data.get_open() != Form::None {
                 return;
             }
-            {
+            let own = {
                 let s = ui.state.borrow();
                 let Some(account) = s.settings.accounts.iter().find(|a| a.key == owner) else { return };
                 let all: Vec<_> =
@@ -180,13 +182,22 @@ impl Ui {
                 data.set_everywhere(!account.demo);
                 data.set_account(account.email.as_str().into());
                 data.set_accounts(all.join("\n").into());
-            }
-            let known: Vec<_> = found.domains.into_iter().filter(|d| d.domain == domain).collect();
+                s.settings.accounts.iter().any(|a| a.email.eq_ignore_ascii_case(&address))
+            };
+            let known: Vec<_> = found.domain.into_iter().collect();
             let loaded = known.first().filter(|d| d.count > 0).map_or(String::new(), |d| {
                 format!("Loaded now: {} from {}", plural(d.count, "message"), plural(d.senders, "address"))
             });
+            data.set_domain_loaded(loaded.into());
+            data.set_address_loaded(match found.count {
+                0 => "".into(),
+                n => format!("Loaded now: {}", plural(n, "message")).into(),
+            });
+            // Unrelated people share these domains, so one address is the safer start.
+            data.set_whole_domain(known.iter().all(|d| d.caution.as_deref() != Some("shared")));
             data.set_domain(domain.into());
-            data.set_loaded(loaded.into());
+            data.set_address(address.into());
+            data.set_own_address(own);
             data.set_cautions(match cautions(&known) {
                 none if none.is_empty() => ModelRc::default(),
                 some => model(some.into_iter().map(SharedString::from).collect()),

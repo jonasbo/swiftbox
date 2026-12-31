@@ -23,7 +23,7 @@ pub struct Account {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Rule {
-    /// The sender's domain. Rules of older versions hold one full address instead.
+    /// The sender's domain, or one full address.
     pub address: String,
     /// An account key, or `*` for every account except the sample.
     pub scope: String,
@@ -234,7 +234,7 @@ fn unguard(s: &str) -> String {
 }
 
 /// Domains are case-insensitive. The local part is kept exactly as sent.
-fn normalize(address: &str) -> Option<String> {
+pub fn normalize(address: &str) -> Option<String> {
     let (local, domain) = address.split_once('@')?;
     let dotted = |s: &str| {
         s.split('.').all(|atom| {
@@ -409,7 +409,7 @@ mod tests {
             assert!(!rule.covers(sender), "{sender}");
         }
         assert!(!Rule::new("", "*").covers("") && !Rule::new("", "*").covers(FROM));
-        // Rules of older versions stay as narrow as they were.
+        // A rule for one address leaves the rest of its domain alone.
         let exact = Rule::new(FROM, "*");
         assert!(exact.covers(FROM) && !exact.covers("deals@example.org"));
         assert!(rule.replaces(&exact) && !exact.replaces(&rule));
